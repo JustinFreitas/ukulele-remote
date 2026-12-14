@@ -71,6 +71,41 @@ export interface VoiceChannelDto {
     name: string;
 }
 
+export interface JdaDiagnosticsDto {
+    shardsTotal: number;
+    shardsConnected: number;
+    averageGatewayPingMs: number;
+}
+
+export interface JvmDiagnosticsDto {
+    heapUsedMb: number;
+    heapMaxMb: number;
+}
+
+export interface CacheDiagnosticsDto {
+    enabled: boolean;
+    usedMb: number;
+    maxMb: number;
+    entryCount: number;
+}
+
+export interface DiagnosticsDto {
+    version: string;
+    uptimeMs: number;
+    javaVersion: string;
+    jda: JdaDiagnosticsDto;
+    jvm: JvmDiagnosticsDto;
+    cache: CacheDiagnosticsDto;
+}
+
+export interface PlaybackCanaryDto {
+    ok: boolean;
+    latencyMs: number;
+    trackTitle: string | null;
+    source: string;
+    error: string | null;
+}
+
 const fetchWithTimeout = async (resource: string, options: RequestInit & { timeout?: number } = {}) => {
     const { timeout = 2000, ...fetchOptions } = options as any;
 
@@ -289,6 +324,23 @@ export const UkuleleApi = {
     getConfig: async (): Promise<{ useWebsockets: boolean; pollIntervalFast: number; pollIntervalSlow: number }> => {
         const res = await fetchWithTimeout(`${API_BASE_URL}/config`, { headers });
         await ensureOk(res, 'Failed to fetch config');
+        return res.json();
+    },
+
+    getDiagnostics: async (): Promise<DiagnosticsDto> => {
+        const res = await fetchWithTimeout(`${API_BASE_URL}/diagnostics`, { headers, timeout: 5000 });
+        await ensureOk(res, 'Failed to fetch diagnostics');
+        return res.json();
+    },
+
+    runPlaybackCanary: async (source?: string): Promise<PlaybackCanaryDto> => {
+        const query = source ? `?source=${encodeURIComponent(source)}` : '';
+        const res = await fetchWithTimeout(`${API_BASE_URL}/diagnostics/canary${query}`, {
+            method: 'POST',
+            headers,
+            timeout: 15000,
+        });
+        await ensureOk(res, 'Failed to run playback canary');
         return res.json();
     }
 };

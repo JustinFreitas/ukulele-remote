@@ -303,5 +303,58 @@ describe('UkuleleApi Methods', () => {
       expect.objectContaining({ method: 'POST' })
     );
   });
+
+  it('getDiagnostics fetches diagnostics DTO', async () => {
+    const mockDiag = {
+      version: '2.30.7',
+      uptimeMs: 123456,
+      javaVersion: '25.0.2',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 45.5 },
+      jvm: { heapUsedMb: 128.45, heapMaxMb: 1024.0 },
+      cache: { enabled: true, usedMb: 12.5, maxMb: 64.0, entryCount: 3 },
+    };
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => mockDiag,
+    });
+
+    const diag = await UkuleleApi.getDiagnostics();
+    expect(diag).toEqual(mockDiag);
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/diagnostics`,
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+  });
+
+  it('runPlaybackCanary posts to canary endpoint with optional source', async () => {
+    const mockCanary = {
+      ok: true,
+      latencyMs: 412,
+      trackTitle: 'Me at the zoo',
+      source: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+      error: null,
+    };
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => mockCanary,
+    });
+
+    const resDefault = await UkuleleApi.runPlaybackCanary();
+    expect(resDefault).toEqual(mockCanary);
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/diagnostics/canary`,
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => mockCanary,
+    });
+    await UkuleleApi.runPlaybackCanary('https://youtu.be/test');
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/diagnostics/canary?source=https%3A%2F%2Fyoutu.be%2Ftest`,
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
 });
 

@@ -46,6 +46,8 @@ jest.mock('@/constants/ukulele-api', () => ({
     removeTrack: jest.fn(),
     reorderQueue: jest.fn(),
     resetSecurityStats: jest.fn(),
+    getDiagnostics: jest.fn(),
+    runPlaybackCanary: jest.fn(),
   },
 }));
 

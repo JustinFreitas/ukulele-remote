@@ -5,12 +5,15 @@ import { Alert, AppState, Platform, StatusBar, StyleSheet, TouchableOpacity, Vie
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AudioPlayer } from '@/components/AudioPlayer';
+import { DiagnosticsModal } from '@/components/DiagnosticsModal';
 import { QueueList, Track } from '@/components/QueueList';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { VoiceChannelSelector } from '@/components/VoiceChannelSelector';
 import { API_BASE_URL, CacheStatsDto, TrackCacheState, UkuleleApi, VoiceChannelDto } from '@/constants/ukulele-api';
+import { useThemeColor } from '@/hooks/use-theme-color';
 import WebSocketService from '@/services/WebSocketService';
+import { Ionicons } from '@expo/vector-icons';
 
 if (Platform.OS === 'web') {
   Alert.alert = (title: string, message?: string, buttons?: any[]) => {
@@ -53,6 +56,8 @@ export default function AudioControllerScreen() {
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'error'>('connecting');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [unauthorizedAttempts, setUnauthorizedAttempts] = useState(0);
+  const [diagnosticsVisible, setDiagnosticsVisible] = useState(false);
+  const headerIconColor = useThemeColor({}, 'icon');
 
   // Seek bar state
   const [position, setPosition] = useState(0);
@@ -821,6 +826,13 @@ export default function AudioControllerScreen() {
               { backgroundColor: connectionStatus === 'connected' ? 'green' : connectionStatus === 'connecting' ? 'orange' : 'red' }
             ]} />
           </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setDiagnosticsVisible(true)}
+            accessibilityLabel="Diagnostics"
+            testID="diagnostics-button"
+          >
+            <Ionicons name="pulse-outline" size={20} color={headerIconColor} />
+          </TouchableOpacity>
           {unauthorizedAttempts > 0 && (
             <TouchableOpacity onPress={() => {
               Alert.alert(
@@ -899,6 +911,11 @@ export default function AudioControllerScreen() {
           onAddTrack={handleAddTrack}
           cacheStats={cacheStats}
           onClearCache={handleClearCache}
+        />
+
+        <DiagnosticsModal
+          visible={diagnosticsVisible}
+          onClose={() => setDiagnosticsVisible(false)}
         />
       </ThemedView>
       <View style={{ position: 'absolute', bottom: 20, right: 20, opacity: 0.5 }}>
