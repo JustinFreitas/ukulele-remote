@@ -538,6 +538,7 @@ export default function AudioControllerScreen() {
 
     // Sync Connected & Selected Channel IDs
     const nextConnected = status.channelId ?? null;
+    connectedChannelIdRef.current = nextConnected;
     setConnectedChannelId((prev) => (prev !== nextConnected ? nextConnected : prev));
     if (status.channelId) {
       setSelectedChannelId((prev) => (prev !== status.channelId ? status.channelId : prev));

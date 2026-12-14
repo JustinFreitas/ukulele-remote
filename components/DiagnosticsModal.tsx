@@ -37,6 +37,8 @@ export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, 
 
     const visibleRef = useRef(visible);
     visibleRef.current = visible;
+    const onDiagnosticsUpdatedRef = useRef(onDiagnosticsUpdated);
+    onDiagnosticsUpdatedRef.current = onDiagnosticsUpdated;
 
     const iconColor = useThemeColor({}, 'icon');
     const tintColor = useThemeColor({}, 'tint');
@@ -46,11 +48,13 @@ export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, 
     const loadDiagnostics = useCallback(async () => {
         setLoading(true);
         setError(null);
+        setCanaryResult(null);
+        setCanaryError(null);
         try {
             const data = await UkuleleApi.getDiagnostics();
             if (visibleRef.current) {
                 setDiagnostics(data);
-                onDiagnosticsUpdated?.(data);
+                onDiagnosticsUpdatedRef.current?.(data);
             }
         } catch (e: any) {
             if (visibleRef.current) {
@@ -80,7 +84,7 @@ export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, 
                 setDiagnostics(prev => {
                     if (!prev) return prev;
                     const updated = { ...prev, lastCanary: res };
-                    onDiagnosticsUpdated?.(updated);
+                    onDiagnosticsUpdatedRef.current?.(updated);
                     return updated;
                 });
             }

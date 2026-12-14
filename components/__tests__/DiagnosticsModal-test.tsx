@@ -142,4 +142,50 @@ describe('DiagnosticsModal', () => {
     expect(getByText('FAIL')).toBeTruthy();
     expect(onDiagnosticsUpdated).toHaveBeenCalledWith(diagPayload);
   });
+
+  it('clears stale manual canaryResult when refreshed so newer lastCanary is displayed', async () => {
+    (UkuleleApi.getDiagnostics as jest.Mock).mockResolvedValueOnce({
+      version: '2.30.9',
+      uptimeMs: 10000,
+      javaVersion: '25.0.5.1',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 50 },
+      jvm: { heapUsedMb: 100, heapMaxMb: 1024 },
+      cache: { enabled: false, usedMb: 0, maxMb: 0, entryCount: 0 },
+      lastCanary: null,
+    });
+    (UkuleleApi.runPlaybackCanary as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      latencyMs: 200,
+      trackTitle: 'Me at the zoo',
+      source: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+      error: null,
+    });
+
+    const { getByTestId, getByText } = render(<DiagnosticsModal visible={true} onClose={jest.fn()} />);
+    await waitFor(() => expect(getByText('Disabled')).toBeTruthy());
+
+    fireEvent.press(getByTestId('run-canary-button'));
+    await waitFor(() => expect(getByText('PASS')).toBeTruthy());
+
+    (UkuleleApi.getDiagnostics as jest.Mock).mockResolvedValueOnce({
+      version: '2.30.9',
+      uptimeMs: 20000,
+      javaVersion: '25.0.5.1',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 50 },
+      jvm: { heapUsedMb: 100, heapMaxMb: 1024 },
+      cache: { enabled: false, usedMb: 0, maxMb: 0, entryCount: 0 },
+      lastCanary: {
+        ok: false,
+        latencyMs: 10000,
+        trackTitle: null,
+        source: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+        error: 'Newer scheduled failure',
+        checkedAtEpochMs: 1700000005000,
+      },
+    });
+
+    fireEvent.press(getByTestId('diagnostics-refresh-button'));
+    await waitFor(() => expect(getByText('Newer scheduled failure')).toBeTruthy());
+    expect(getByText('FAIL')).toBeTruthy();
+  });
 });
