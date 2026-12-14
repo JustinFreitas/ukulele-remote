@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { AppState, Platform } from 'react-native';
+import { Alert, AppState, Platform } from 'react-native';
 import AudioControllerScreen from '@/app/index';
 import { UkuleleApi } from '@/constants/ukulele-api';
 import WebSocketService from '@/services/WebSocketService';
@@ -115,7 +115,17 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
     });
     (UkuleleApi.getQueue as jest.Mock).mockResolvedValue([]);
     (UkuleleApi.getSecurityStats as jest.Mock).mockResolvedValue({ unauthorizedAttempts: 0 });
+    (UkuleleApi.getDiagnostics as jest.Mock).mockResolvedValue({
+      version: '2.30.9',
+      uptimeMs: 1000,
+      javaVersion: '25.0.5.1',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 50 },
+      jvm: { heapUsedMb: 100, heapMaxMb: 1024 },
+      cache: { enabled: false, usedMb: 0, maxMb: 0, entryCount: 0 },
+      lastCanary: null,
+    });
     (UkuleleApi.play as jest.Mock).mockResolvedValue(undefined);
+    (UkuleleApi.resume as jest.Mock).mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -186,7 +196,7 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
     fireEvent.press(getByText('Load Default'));
     await flushMicrotasks();
 
-    expect(UkuleleApi.play).toHaveBeenCalledWith('guild-1', '', 'chan-1', true);
+    expect(UkuleleApi.play).toHaveBeenCalledWith('guild-1', '', 'chan-1', true, true);
 
     const input = getByPlaceholderText('Paste URL, file, or folder path...');
     fireEvent.changeText(input, 'https://youtube.com/watch?v=abc');
@@ -195,7 +205,7 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
     });
     await flushMicrotasks();
 
-    expect(UkuleleApi.play).toHaveBeenCalledWith('guild-1', 'https://youtube.com/watch?v=abc', 'chan-1', true);
+    expect(UkuleleApi.play).toHaveBeenCalledWith('guild-1', 'https://youtube.com/watch?v=abc', 'chan-1', true, true);
     unmount();
   });
 
@@ -239,5 +249,76 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
     expect(WebSocketService.forceReconnect).toHaveBeenCalledTimes(2);
 
     nativeRender.unmount();
+  });
+
+  it('shows warning badge when lastCanary failed, prompts on empty channel, and passes channelId on resume when disconnected', async () => {
+    (UkuleleApi.getChannels as jest.Mock).mockResolvedValue([
+      { id: 'chan-1', name: 'General', memberCount: 0, containsOwner: false },
+    ]);
+    (UkuleleApi.getPlayer as jest.Mock).mockResolvedValue({
+      guildId: 'guild-1',
+      isPaused: true,
+      volume: 500,
+      repeatTrack: false,
+      queueLooping: false,
+      currentTrack: {
+        title: 'Restored Song',
+        author: 'Artist',
+        uri: 'http://example.com/song.mp3',
+        duration: 180000,
+        position: 30000,
+        isReplayGain: false,
+        replayGainDb: null,
+      },
+      remainingDuration: 150000,
+      minVolume: 0,
+      maxVolume: 800,
+      isReplayGainEnabled: true,
+      queueSize: 1,
+      channelId: null,
+      trackFade: false,
+      isFadedOut: false,
+    });
+    (UkuleleApi.getDiagnostics as jest.Mock).mockResolvedValue({
+      version: '2.30.9',
+      uptimeMs: 1000,
+      javaVersion: '25.0.5.1',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 50 },
+      jvm: { heapUsedMb: 100, heapMaxMb: 1024 },
+      cache: { enabled: false, usedMb: 0, maxMb: 0, entryCount: 0 },
+      lastCanary: {
+        ok: false,
+        latencyMs: 5000,
+        trackTitle: null,
+        source: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+        error: 'Canary failed',
+        checkedAtEpochMs: 1700000000000,
+      },
+    });
+
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation((_title, _msg, buttons) => {
+      const confirmBtn = buttons?.find(b => b.style !== 'cancel');
+      confirmBtn?.onPress?.();
+    });
+
+    const { getByTestId, getByText, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    expect(getByTestId('diagnostics-warning-badge')).toBeTruthy();
+    expect(getByText('Restored Song')).toBeTruthy();
+
+    fireEvent.press(getByTestId('play-pause-button'));
+    await flushMicrotasks();
+
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Channel is Empty',
+      expect.any(String),
+      expect.any(Array),
+      { cancelable: false }
+    );
+    expect(UkuleleApi.resume).toHaveBeenCalledWith('guild-1', 'chan-1', true);
+
+    alertSpy.mockRestore();
+    unmount();
   });
 });

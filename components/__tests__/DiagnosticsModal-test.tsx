@@ -109,4 +109,37 @@ describe('DiagnosticsModal', () => {
     await waitFor(() => expect(getByText('FAIL')).toBeTruthy());
     expect(getByText('Timed out resolving track')).toBeTruthy();
   });
+
+  it('renders cached lastCanary from diagnostics and invokes onDiagnosticsUpdated', async () => {
+    const onDiagnosticsUpdated = jest.fn();
+    const diagPayload = {
+      version: '2.30.9',
+      uptimeMs: 60000,
+      javaVersion: '25.0.5.1',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 42 },
+      jvm: { heapUsedMb: 120, heapMaxMb: 1024 },
+      cache: { enabled: false, usedMb: 0, maxMb: 0, entryCount: 0 },
+      lastCanary: {
+        ok: false,
+        latencyMs: 9999,
+        trackTitle: null,
+        source: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+        error: 'Scheduled probe failed',
+        checkedAtEpochMs: 1700000000000,
+      },
+    };
+    (UkuleleApi.getDiagnostics as jest.Mock).mockResolvedValueOnce(diagPayload);
+
+    const { getByText } = render(
+      <DiagnosticsModal
+        visible={true}
+        onClose={jest.fn()}
+        onDiagnosticsUpdated={onDiagnosticsUpdated}
+      />
+    );
+
+    await waitFor(() => expect(getByText('Scheduled probe failed')).toBeTruthy());
+    expect(getByText('FAIL')).toBeTruthy();
+    expect(onDiagnosticsUpdated).toHaveBeenCalledWith(diagPayload);
+  });
 });

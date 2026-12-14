@@ -113,7 +113,7 @@ describe('UkuleleApi Methods', () => {
       `${API_BASE_URL}/player/123/play`,
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ url: 'http://example.com/song', channelId: 'channel-456', fadeIn: true }),
+        body: JSON.stringify({ url: 'http://example.com/song', channelId: 'channel-456', fadeIn: true, allowEmptyChannel: true }),
       })
     );
   });
@@ -354,6 +354,28 @@ describe('UkuleleApi Methods', () => {
     expect(global.fetch).toHaveBeenCalledWith(
       `${API_BASE_URL}/diagnostics/canary?source=https%3A%2F%2Fyoutu.be%2Ftest`,
       expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('play sends allowEmptyChannel and resume sends optional channelId/allowEmptyChannel', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({}) });
+
+    await UkuleleApi.play('g1', 'https://youtu.be/1', 'c1', true, false);
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/player/g1/play`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ url: 'https://youtu.be/1', channelId: 'c1', fadeIn: true, allowEmptyChannel: false }),
+      })
+    );
+
+    await UkuleleApi.resume('g1', 'c1', false);
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/player/g1/resume`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ channelId: 'c1', allowEmptyChannel: false }),
+      })
     );
   });
 });

@@ -10,7 +10,7 @@ import { QueueList, Track } from '@/components/QueueList';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { VoiceChannelSelector } from '@/components/VoiceChannelSelector';
-import { API_BASE_URL, CacheStatsDto, TrackCacheState, UkuleleApi, VoiceChannelDto } from '@/constants/ukulele-api';
+import { API_BASE_URL, CacheStatsDto, PlaybackCanaryDto, TrackCacheState, UkuleleApi, VoiceChannelDto } from '@/constants/ukulele-api';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import WebSocketService from '@/services/WebSocketService';
 import { Ionicons } from '@expo/vector-icons';
@@ -24,12 +24,17 @@ if (Platform.OS === 'web') {
     }
 
     const hasCancel = buttons.some(b => b.style === 'cancel' || b.text?.toLowerCase() === 'cancel');
+    const cancelButton = buttons.find(b => b.style === 'cancel' || b.text?.toLowerCase() === 'cancel');
     const confirmButton = buttons.find(b => b.style !== 'cancel' && b.text?.toLowerCase() !== 'cancel');
 
     if (hasCancel && confirmButton) {
       const confirmed = window.confirm(formattedMessage);
-      if (confirmed && confirmButton.onPress) {
-        confirmButton.onPress();
+      if (confirmed) {
+        if (confirmButton.onPress) {
+          confirmButton.onPress();
+        }
+      } else if (cancelButton && cancelButton.onPress) {
+        cancelButton.onPress();
       }
     } else {
       window.alert(formattedMessage);
@@ -57,6 +62,7 @@ export default function AudioControllerScreen() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [unauthorizedAttempts, setUnauthorizedAttempts] = useState(0);
   const [diagnosticsVisible, setDiagnosticsVisible] = useState(false);
+  const [lastCanary, setLastCanary] = useState<PlaybackCanaryDto | null>(null);
   const headerIconColor = useThemeColor({}, 'icon');
 
   // Seek bar state
@@ -120,9 +126,14 @@ export default function AudioControllerScreen() {
 
   // Channels
   const [channels, setChannels] = useState<VoiceChannelDto[]>([]);
+  const channelsRef = useRef<VoiceChannelDto[]>(channels);
+  channelsRef.current = channels;
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const selectedChannelIdRef = useRef<string | null>(selectedChannelId);
   selectedChannelIdRef.current = selectedChannelId;
+  const [connectedChannelId, setConnectedChannelId] = useState<string | null>(null);
+  const connectedChannelIdRef = useRef<string | null>(connectedChannelId);
+  connectedChannelIdRef.current = connectedChannelId;
 
   // Component mount lifecycle cleanup
   useEffect(() => {
@@ -162,6 +173,9 @@ export default function AudioControllerScreen() {
         const wasBackgroundedLong = backgroundedAt !== null && Date.now() - backgroundedAt > 20000;
         if (useWebsocketsRef.current && (!WebSocketService.isConnected() || wasBackgroundedLong)) {
           WebSocketService.forceReconnect();
+        }
+        if (guildIdRef.current) {
+          void fetchChannels(guildIdRef.current);
         }
       }
     });
@@ -345,11 +359,31 @@ export default function AudioControllerScreen() {
     try {
       const chans = await UkuleleApi.getChannels(gid);
       setChannels(chans);
-      if (chans.length > 0 && !selectedChannelId) {
+      if (chans.length > 0 && !selectedChannelIdRef.current) {
         setSelectedChannelId(chans[0].id); // Select the first channel by default
       }
     } catch (e) { console.error("Failed to fetch channels", e); }
   };
+
+  const fetchDiagnosticsSummary = useCallback(async () => {
+    try {
+      const diag = await UkuleleApi.getDiagnostics();
+      if (isMountedRef.current) {
+        setLastCanary(diag.lastCanary ?? null);
+      }
+    } catch {
+      // Non-blocking background check for header warning badge
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!guildId) return;
+    void fetchDiagnosticsSummary();
+    const diagInterval = setInterval(() => {
+      void fetchDiagnosticsSummary();
+    }, 300000);
+    return () => clearInterval(diagInterval);
+  }, [guildId, fetchDiagnosticsSummary]);
 
   const loadGuilds = async () => {
     try {
@@ -502,7 +536,9 @@ export default function AudioControllerScreen() {
       });
     }
 
-    // Sync Channel ID
+    // Sync Connected & Selected Channel IDs
+    const nextConnected = status.channelId ?? null;
+    setConnectedChannelId((prev) => (prev !== nextConnected ? nextConnected : prev));
     if (status.channelId) {
       setSelectedChannelId((prev) => (prev !== status.channelId ? status.channelId : prev));
     }
@@ -539,17 +575,78 @@ export default function AudioControllerScreen() {
     }
   }, []);
 
+  const confirmAsync = (title: string, message: string, confirmText: string): Promise<boolean> =>
+    new Promise((resolve) => {
+      Alert.alert(
+        title,
+        message,
+        [
+          { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+          { text: confirmText, onPress: () => resolve(true) },
+        ],
+        { cancelable: false }
+      );
+    });
+
+  const isEmptyChannelConflict = (e: any) =>
+    typeof e?.message === 'string' && e.message.toLowerCase().includes('no human listeners');
+
+  const confirmVoiceTargetIfDisconnected = async (): Promise<{ proceed: boolean; allowEmptyChannel: boolean }> => {
+    if (connectedChannelIdRef.current !== null) {
+      return { proceed: true, allowEmptyChannel: true };
+    }
+    const targetId = selectedChannelIdRef.current;
+    if (targetId === 'owner') {
+      const hasOwnerMetadata = channelsRef.current.some(c => c.containsOwner !== undefined);
+      if (hasOwnerMetadata && !channelsRef.current.some(c => c.containsOwner)) {
+        Alert.alert('Owner Not in Voice', 'Join a voice channel first or select a channel manually.');
+        return { proceed: false, allowEmptyChannel: false };
+      }
+      return { proceed: true, allowEmptyChannel: false };
+    }
+    if (targetId) {
+      const ch = channelsRef.current.find(c => c.id === targetId);
+      if (ch && ch.memberCount === 0) {
+        const confirmed = await confirmAsync(
+          'Channel is Empty',
+          'No human listeners are in this voice channel. Join anyway?',
+          'Join & Play'
+        );
+        return confirmed ? { proceed: true, allowEmptyChannel: true } : { proceed: false, allowEmptyChannel: false };
+      }
+    }
+    return { proceed: true, allowEmptyChannel: false };
+  };
+
   const handlePlayPause = async () => {
     if (!guildId) return;
     try {
       if (isPlaying) {
         await UkuleleApi.pause(guildId);
       } else {
-        await UkuleleApi.resume(guildId);
+        const guard = await confirmVoiceTargetIfDisconnected();
+        if (!guard.proceed) return;
+        const targetChannel = connectedChannelIdRef.current ? undefined : (selectedChannelIdRef.current || undefined);
+        try {
+          await UkuleleApi.resume(guildId, targetChannel, guard.allowEmptyChannel);
+        } catch (e: any) {
+          if (isEmptyChannelConflict(e)) {
+            const confirmed = await confirmAsync(
+              'Channel is Empty',
+              'No human listeners are in this voice channel. Join anyway?',
+              'Join & Play'
+            );
+            if (!confirmed) return;
+            await UkuleleApi.resume(guildId, targetChannel, true);
+          } else {
+            throw e;
+          }
+        }
       }
       setIsPlaying(!isPlaying);
     } catch (e: any) {
       console.error(e);
+      Alert.alert('Playback Error', e.message);
     }
   };
 
@@ -766,11 +863,12 @@ export default function AudioControllerScreen() {
   const handleChannelSelect = async (channelId: string) => {
     setSelectedChannelId(channelId);
     if (!guildId) return;
-    if (isPlaying || currentTrack !== null) {
+    if (connectedChannelIdRef.current !== null) {
       try {
         await UkuleleApi.move(guildId, channelId);
-      } catch (e) {
+      } catch (e: any) {
         console.error("Failed to move bot", e);
+        Alert.alert("Failed to move bot", e.message);
       }
     }
   };
@@ -779,7 +877,24 @@ export default function AudioControllerScreen() {
     const gid = guildIdRef.current;
     if (!gid) return;
     try {
-      await UkuleleApi.play(gid, "", selectedChannelIdRef.current || undefined, autoFadeInRef.current);
+      const guard = await confirmVoiceTargetIfDisconnected();
+      if (!guard.proceed) return;
+      const targetChannel = selectedChannelIdRef.current || undefined;
+      try {
+        await UkuleleApi.play(gid, "", targetChannel, autoFadeInRef.current, guard.allowEmptyChannel);
+      } catch (e: any) {
+        if (isEmptyChannelConflict(e)) {
+          const confirmed = await confirmAsync(
+            'Channel is Empty',
+            'No human listeners are in this voice channel. Join anyway?',
+            'Join & Play'
+          );
+          if (!confirmed) return;
+          await UkuleleApi.play(gid, "", targetChannel, autoFadeInRef.current, true);
+        } else {
+          throw e;
+        }
+      }
       await fetchPlayerState(gid);
       scheduleTimeout(() => { void fetchQueue(gid); }, 500); // Give it a moment to load
       scheduleTimeout(() => { void fetchPlayerState(gid); }, 1000); // Check again once loaded
@@ -790,12 +905,30 @@ export default function AudioControllerScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchQueue]);
 
-  const handleAddTrack = useCallback(async (url: string) => {
+  const handleAddTrack = useCallback(async (url: string): Promise<boolean> => {
     const gid = guildIdRef.current;
-    if (!gid) return;
-    await UkuleleApi.play(gid, url, selectedChannelIdRef.current || undefined, autoFadeInRef.current);
+    if (!gid) return false;
+    const guard = await confirmVoiceTargetIfDisconnected();
+    if (!guard.proceed) return false;
+    const targetChannel = selectedChannelIdRef.current || undefined;
+    try {
+      await UkuleleApi.play(gid, url, targetChannel, autoFadeInRef.current, guard.allowEmptyChannel);
+    } catch (e: any) {
+      if (isEmptyChannelConflict(e)) {
+        const confirmed = await confirmAsync(
+          'Channel is Empty',
+          'No human listeners are in this voice channel. Join anyway?',
+          'Join & Play'
+        );
+        if (!confirmed) return false;
+        await UkuleleApi.play(gid, url, targetChannel, autoFadeInRef.current, true);
+      } else {
+        throw e;
+      }
+    }
     await fetchPlayerState(gid);
     scheduleTimeout(() => { void fetchQueue(gid); }, 500);
+    return true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchQueue]);
 
@@ -830,8 +963,12 @@ export default function AudioControllerScreen() {
             onPress={() => setDiagnosticsVisible(true)}
             accessibilityLabel="Diagnostics"
             testID="diagnostics-button"
+            style={styles.diagnosticsButton}
           >
             <Ionicons name="pulse-outline" size={20} color={headerIconColor} />
+            {lastCanary?.ok === false && (
+              <View style={styles.warningBadge} testID="diagnostics-warning-badge" />
+            )}
           </TouchableOpacity>
           {unauthorizedAttempts > 0 && (
             <TouchableOpacity onPress={() => {
@@ -867,6 +1004,7 @@ export default function AudioControllerScreen() {
           channels={channels}
           selectedChannelId={selectedChannelId}
           onSelectChannel={handleChannelSelect}
+          onOpen={() => { if (guildId) void fetchChannels(guildId); }}
         />
 
         {connectionStatus === 'connecting' && (
@@ -915,7 +1053,11 @@ export default function AudioControllerScreen() {
 
         <DiagnosticsModal
           visible={diagnosticsVisible}
-          onClose={() => setDiagnosticsVisible(false)}
+          onClose={() => {
+            setDiagnosticsVisible(false);
+            void fetchDiagnosticsSummary();
+          }}
+          onDiagnosticsUpdated={(d) => setLastCanary(d.lastCanary ?? null)}
         />
       </ThemedView>
       <View style={{ position: 'absolute', bottom: 20, right: 20, opacity: 0.5 }}>
@@ -954,5 +1096,18 @@ const styles = StyleSheet.create({
   statusText: {
     marginBottom: 10,
     fontStyle: 'italic',
+  },
+  diagnosticsButton: {
+    position: 'relative',
+    padding: 2,
+  },
+  warningBadge: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#d9534f',
   },
 });

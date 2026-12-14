@@ -19,7 +19,7 @@ type Props = {
     onPlay: (id: string, index: number) => void;
     onReorder?: (fromIndex: number, toIndex: number) => void;
     onLoadDefault: () => void;
-    onAddTrack?: (url: string) => Promise<void>;
+    onAddTrack?: (url: string) => Promise<boolean | void>;
     cacheStats?: CacheStatsDto | null;
     onClearCache?: () => Promise<void> | void;
 };
@@ -60,8 +60,10 @@ export const QueueList = React.memo(function QueueList({
         if (!addUrl.trim() || !onAddTrack) return;
         setIsAdding(true);
         try {
-            await onAddTrack(addUrl.trim());
-            setAddUrl('');
+            const result = await onAddTrack(addUrl.trim());
+            if (result !== false) {
+                setAddUrl('');
+            }
         } catch (e: any) {
             Alert.alert("Failed to queue", e.message);
         } finally {

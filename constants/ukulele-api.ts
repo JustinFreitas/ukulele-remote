@@ -69,6 +69,8 @@ export interface PlayerStatusDto {
 export interface VoiceChannelDto {
     id: string;
     name: string;
+    memberCount?: number;
+    containsOwner?: boolean;
 }
 
 export interface JdaDiagnosticsDto {
@@ -96,6 +98,7 @@ export interface DiagnosticsDto {
     jda: JdaDiagnosticsDto;
     jvm: JvmDiagnosticsDto;
     cache: CacheDiagnosticsDto;
+    lastCanary?: PlaybackCanaryDto | null;
 }
 
 export interface PlaybackCanaryDto {
@@ -104,6 +107,7 @@ export interface PlaybackCanaryDto {
     trackTitle: string | null;
     source: string;
     error: string | null;
+    checkedAtEpochMs?: number;
 }
 
 const fetchWithTimeout = async (resource: string, options: RequestInit & { timeout?: number } = {}) => {
@@ -162,11 +166,11 @@ export const UkuleleApi = {
         return res.json();
     },
 
-    play: async (guildId: string, url: string, channelId?: string, fadeIn?: boolean) => {
+    play: async (guildId: string, url: string, channelId?: string, fadeIn?: boolean, allowEmptyChannel: boolean = true) => {
         const res = await fetchWithTimeout(`${API_BASE_URL}/player/${guildId}/play`, {
             method: 'POST',
             headers,
-            body: JSON.stringify({ url, channelId, fadeIn: !!fadeIn }),
+            body: JSON.stringify({ url, channelId, fadeIn: !!fadeIn, allowEmptyChannel }),
             timeout: 10000,
         });
         await ensureOk(res, 'Failed to play track');
@@ -177,8 +181,13 @@ export const UkuleleApi = {
         await ensureOk(res, 'Failed to pause');
     },
 
-    resume: async (guildId: string) => {
-        const res = await fetchWithTimeout(`${API_BASE_URL}/player/${guildId}/resume`, { method: 'POST', headers });
+    resume: async (guildId: string, channelId?: string, allowEmptyChannel: boolean = true) => {
+        const hasBody = channelId !== undefined || !allowEmptyChannel;
+        const res = await fetchWithTimeout(`${API_BASE_URL}/player/${guildId}/resume`, {
+            method: 'POST',
+            headers,
+            ...(hasBody ? { body: JSON.stringify({ channelId, allowEmptyChannel }) } : {}),
+        });
         await ensureOk(res, 'Failed to resume');
     },
 

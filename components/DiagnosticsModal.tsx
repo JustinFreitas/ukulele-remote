@@ -9,6 +9,7 @@ import { ActivityIndicator, Modal, ScrollView, StyleSheet, TouchableOpacity, Vie
 type Props = {
     visible: boolean;
     onClose: () => void;
+    onDiagnosticsUpdated?: (diagnostics: DiagnosticsDto) => void;
 };
 
 export function formatUptime(ms: number): string {
@@ -25,7 +26,7 @@ export function formatUptime(ms: number): string {
     return `${seconds}s`;
 }
 
-export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, onClose }: Props) {
+export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, onClose, onDiagnosticsUpdated }: Props) {
     const [diagnostics, setDiagnostics] = useState<DiagnosticsDto | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -49,6 +50,7 @@ export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, 
             const data = await UkuleleApi.getDiagnostics();
             if (visibleRef.current) {
                 setDiagnostics(data);
+                onDiagnosticsUpdated?.(data);
             }
         } catch (e: any) {
             if (visibleRef.current) {
@@ -75,6 +77,12 @@ export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, 
             const res = await UkuleleApi.runPlaybackCanary();
             if (visibleRef.current) {
                 setCanaryResult(res);
+                setDiagnostics(prev => {
+                    if (!prev) return prev;
+                    const updated = { ...prev, lastCanary: res };
+                    onDiagnosticsUpdated?.(updated);
+                    return updated;
+                });
             }
         } catch (e: any) {
             if (visibleRef.current) {
@@ -205,29 +213,38 @@ export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, 
                                 </View>
                             )}
 
-                            {canaryResult && (
-                                <View style={styles.canaryResultBox} testID="canary-result">
-                                    <View style={styles.canaryHeaderRow}>
-                                        <ThemedText
-                                            style={[
-                                                styles.badge,
-                                                { backgroundColor: canaryResult.ok ? '#2e7d32' : '#c62828' },
-                                            ]}
-                                        >
-                                            {canaryResult.ok ? 'PASS' : 'FAIL'}
-                                        </ThemedText>
-                                        <ThemedText style={styles.mutedText}>{canaryResult.latencyMs} ms</ThemedText>
+                            {(() => {
+                                const effectiveCanary = canaryResult ?? diagnostics?.lastCanary ?? null;
+                                if (!effectiveCanary) return null;
+                                return (
+                                    <View style={styles.canaryResultBox} testID="canary-result">
+                                        <View style={styles.canaryHeaderRow}>
+                                            <ThemedText
+                                                style={[
+                                                    styles.badge,
+                                                    { backgroundColor: effectiveCanary.ok ? '#2e7d32' : '#c62828' },
+                                                ]}
+                                            >
+                                                {effectiveCanary.ok ? 'PASS' : 'FAIL'}
+                                            </ThemedText>
+                                            <ThemedText style={styles.mutedText}>
+                                                {effectiveCanary.latencyMs} ms
+                                                {effectiveCanary.checkedAtEpochMs
+                                                    ? ` · ${new Date(effectiveCanary.checkedAtEpochMs).toLocaleTimeString()}`
+                                                    : ''}
+                                            </ThemedText>
+                                        </View>
+                                        {effectiveCanary.trackTitle && (
+                                            <ThemedText type="defaultSemiBold" numberOfLines={2}>
+                                                {effectiveCanary.trackTitle}
+                                            </ThemedText>
+                                        )}
+                                        {effectiveCanary.error && (
+                                            <ThemedText style={styles.errorText}>{effectiveCanary.error}</ThemedText>
+                                        )}
                                     </View>
-                                    {canaryResult.trackTitle && (
-                                        <ThemedText type="defaultSemiBold" numberOfLines={2}>
-                                            {canaryResult.trackTitle}
-                                        </ThemedText>
-                                    )}
-                                    {canaryResult.error && (
-                                        <ThemedText style={styles.errorText}>{canaryResult.error}</ThemedText>
-                                    )}
-                                </View>
-                            )}
+                                );
+                            })()}
                         </View>
                     </ScrollView>
                 </ThemedView>

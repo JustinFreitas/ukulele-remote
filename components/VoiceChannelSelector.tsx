@@ -9,27 +9,41 @@ import { Modal, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-nat
 export type Channel = {
     id: string;
     name: string;
+    memberCount?: number;
+    containsOwner?: boolean;
 };
 
 type Props = {
     channels: Channel[];
     selectedChannelId: string | null;
     onSelectChannel: (channelId: string) => void;
+    onOpen?: () => void;
 };
 
 export const VoiceChannelSelector = React.memo(function VoiceChannelSelector({
     channels,
     selectedChannelId,
     onSelectChannel,
+    onOpen,
 }: Props) {
     const [modalVisible, setModalVisible] = useState(false);
     const borderColor = useThemeColor({}, 'icon');
     const backgroundColor = useThemeColor({ light: '#f0f0f0', dark: '#1c1c1e' }, 'background');
-    const selectedName = channels.find(c => c.id === selectedChannelId)?.name || "Select Voice Channel";
+    const selectedName =
+        selectedChannelId === 'owner'
+            ? 'Follow My Channel'
+            : channels.find(c => c.id === selectedChannelId)?.name || 'Select Voice Channel';
 
     return (
         <>
-            <TouchableOpacity onPress={() => setModalVisible(true)} style={[styles.selector, { borderColor }]}>
+            <TouchableOpacity
+                onPress={() => {
+                    onOpen?.();
+                    setModalVisible(true);
+                }}
+                style={[styles.selector, { borderColor }]}
+                testID="voice-channel-selector-button"
+            >
                 <Ionicons name="mic-outline" size={20} color={borderColor} />
                 <ThemedText style={{ flex: 1 }} numberOfLines={1}>{selectedName}</ThemedText>
                 <Ionicons name="chevron-down" size={20} color={borderColor} />
@@ -85,7 +99,14 @@ export const VoiceChannelSelector = React.memo(function VoiceChannelSelector({
                                         size={20}
                                         color={borderColor}
                                     />
-                                    <ThemedText>{channel.name}</ThemedText>
+                                    <ThemedText style={{ flex: 1 }}>
+                                        {channel.memberCount !== undefined
+                                            ? `${channel.name} (${channel.memberCount})`
+                                            : channel.name}
+                                    </ThemedText>
+                                    {channel.containsOwner && (
+                                        <Ionicons name="person" size={14} color={borderColor} />
+                                    )}
                                 </TouchableOpacity>
                             ))}
                         </ScrollView>
