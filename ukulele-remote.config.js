@@ -8,7 +8,8 @@ module.exports = {
     autorestart: true,
     watch: false,
     env: {
-      NODE_ENV: "production"
+      NODE_ENV: "production",
+      UKULELE_REMOTE_HOST: "127.0.0.1"
     }
   }]
 }
