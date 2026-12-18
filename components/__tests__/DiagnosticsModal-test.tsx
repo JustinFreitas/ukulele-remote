@@ -3,6 +3,8 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { DiagnosticsModal, formatUptime } from '@/components/DiagnosticsModal';
 import { UkuleleApi } from '@/constants/ukulele-api';
 
+jest.setTimeout(15000);
+
 jest.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));

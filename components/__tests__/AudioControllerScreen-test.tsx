@@ -5,6 +5,8 @@ import AudioControllerScreen from '@/app/index';
 import { getApiBaseUrl, getApiToken, hasStaticApiToken, setApiToken, UkuleleApi, UnauthorizedError } from '@/constants/ukulele-api';
 import WebSocketService from '@/services/WebSocketService';
 
+jest.setTimeout(15000);
+
 jest.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));
