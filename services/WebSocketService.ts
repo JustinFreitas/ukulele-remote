@@ -1,3 +1,4 @@
+import { getApiToken } from '@/constants/ukulele-api';
 import { Client } from '@stomp/stompjs';
 import { TextDecoder as PolyfillTextDecoder, TextEncoder as PolyfillTextEncoder } from 'text-encoding';
 
@@ -31,7 +32,7 @@ class WebSocketService {
         const wsUrl = url.replace(/\/+$/, '').replace(/^http/, 'ws') + '/ws';
         // console.log('[WS] Connecting to:', wsUrl);
 
-        const token = process.env.EXPO_PUBLIC_UKULELE_API_TOKEN;
+        const token = getApiToken();
         const connectHeaders: Record<string, string> = {};
         if (token) {
             connectHeaders['Authorization'] = `Bearer ${token}`;
@@ -40,6 +41,14 @@ class WebSocketService {
         this.client = new Client({
             brokerURL: wsUrl,
             connectHeaders,
+            beforeConnect: () => {
+                const liveToken = getApiToken();
+                if (this.client) {
+                    this.client.connectHeaders = liveToken
+                        ? { Authorization: `Bearer ${liveToken}` }
+                        : {};
+                }
+            },
             reconnectDelay: 5000,
             heartbeatIncoming: 20000,
             heartbeatOutgoing: 20000,

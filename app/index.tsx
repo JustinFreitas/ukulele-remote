@@ -9,8 +9,21 @@ import { DiagnosticsModal } from '@/components/DiagnosticsModal';
 import { QueueList, Track } from '@/components/QueueList';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
+import { TokenModal } from '@/components/TokenModal';
 import { VoiceChannelSelector } from '@/components/VoiceChannelSelector';
-import { API_BASE_URL, CacheStatsDto, PlaybackCanaryDto, TrackCacheState, UkuleleApi, VoiceChannelDto } from '@/constants/ukulele-api';
+import {
+  CacheStatsDto,
+  clearApiToken,
+  getApiBaseUrl,
+  getApiToken,
+  hasStaticApiToken,
+  PlaybackCanaryDto,
+  setApiToken,
+  TrackCacheState,
+  UkuleleApi,
+  UnauthorizedError,
+  VoiceChannelDto,
+} from '@/constants/ukulele-api';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import WebSocketService from '@/services/WebSocketService';
 import { Ionicons } from '@expo/vector-icons';
@@ -63,6 +76,10 @@ export default function AudioControllerScreen() {
   const [unauthorizedAttempts, setUnauthorizedAttempts] = useState(0);
   const [diagnosticsVisible, setDiagnosticsVisible] = useState(false);
   const [lastCanary, setLastCanary] = useState<PlaybackCanaryDto | null>(null);
+  const [authRequired, setAuthRequired] = useState<boolean>(() => !getApiToken());
+  const [tokenModalVisible, setTokenModalVisible] = useState<boolean>(() => !getApiToken());
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const authRequiredRef = useRef<boolean>(authRequired);
   const headerIconColor = useThemeColor({}, 'icon');
 
   // Seek bar state
@@ -78,13 +95,8 @@ export default function AudioControllerScreen() {
   // Mirror connectionStatus and useWebsockets into refs so polling loops and
   // callbacks can read live values without stale closures or effect churn.
   const connectionStatusRef = useRef(connectionStatus);
-  connectionStatusRef.current = connectionStatus;
-
   const useWebsocketsRef = useRef(useWebsockets);
-  useWebsocketsRef.current = useWebsockets;
-
   const guildIdRef = useRef(guildId);
-  guildIdRef.current = guildId;
 
   const configLoadedRef = useRef(false);
   const configPromiseRef = useRef<Promise<{ useWebsockets: boolean; pollIntervalFast: number; pollIntervalSlow: number }> | null>(null);
@@ -92,9 +104,6 @@ export default function AudioControllerScreen() {
 
   // Ref to hold the latest player status update handler to avoid stale closures
   const statusUpdateRef = useRef<(status: any) => void>(() => {});
-  useEffect(() => {
-    statusUpdateRef.current = handlePlayerStatusUpdate;
-  });
 
   // Fade state
   const [autoFadeIn, setAutoFadeIn] = useState(false);
@@ -106,9 +115,7 @@ export default function AudioControllerScreen() {
   const lastPrefetchingCount = useRef<number>(-1);
   const cacheQueueRefreshTimeout = useRef<any>(null);
   const queueRef = useRef<Track[]>(queue);
-  queueRef.current = queue;
   const autoFadeInRef = useRef<boolean>(autoFadeIn);
-  autoFadeInRef.current = autoFadeIn;
   const isMountedRef = useRef<boolean>(true);
   const actionTimeouts = useRef<any[]>([]);
   const scheduleTimeout = (fn: () => void, ms: number) => {
@@ -127,13 +134,22 @@ export default function AudioControllerScreen() {
   // Channels
   const [channels, setChannels] = useState<VoiceChannelDto[]>([]);
   const channelsRef = useRef<VoiceChannelDto[]>(channels);
-  channelsRef.current = channels;
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const selectedChannelIdRef = useRef<string | null>(selectedChannelId);
-  selectedChannelIdRef.current = selectedChannelId;
   const [connectedChannelId, setConnectedChannelId] = useState<string | null>(null);
   const connectedChannelIdRef = useRef<string | null>(connectedChannelId);
-  connectedChannelIdRef.current = connectedChannelId;
+
+  useEffect(() => {
+    authRequiredRef.current = authRequired;
+    connectionStatusRef.current = connectionStatus;
+    useWebsocketsRef.current = useWebsockets;
+    guildIdRef.current = guildId;
+    queueRef.current = queue;
+    autoFadeInRef.current = autoFadeIn;
+    channelsRef.current = channels;
+    selectedChannelIdRef.current = selectedChannelId;
+    connectedChannelIdRef.current = connectedChannelId;
+  });
 
   // Component mount lifecycle cleanup
   useEffect(() => {
@@ -148,40 +164,6 @@ export default function AudioControllerScreen() {
       if (cacheQueueRefreshTimeout.current) {
         clearTimeout(cacheQueueRefreshTimeout.current);
       }
-    };
-  }, []);
-
-  // AppState Reconnection
-  // On native mobile, when the app returns from background suspension (>20s) or
-  // the socket disconnected, force STOMP to reconnect immediately instead of
-  // waiting for the next heartbeat. On web, tab focus fires AppState 'active'
-  // while the browser keeps sockets alive, so avoid force-disconnecting healthy
-  // web sockets on every tab focus.
-  useEffect(() => {
-    if (Platform.OS === 'web') {
-      return;
-    }
-
-    const subscription = AppState.addEventListener('change', nextAppState => {
-      if (nextAppState === 'background' || nextAppState === 'inactive') {
-        if (backgroundedAtRef.current === null) {
-          backgroundedAtRef.current = Date.now();
-        }
-      } else if (nextAppState === 'active') {
-        const backgroundedAt = backgroundedAtRef.current;
-        backgroundedAtRef.current = null;
-        const wasBackgroundedLong = backgroundedAt !== null && Date.now() - backgroundedAt > 20000;
-        if (useWebsocketsRef.current && (!WebSocketService.isConnected() || wasBackgroundedLong)) {
-          WebSocketService.forceReconnect();
-        }
-        if (guildIdRef.current) {
-          void fetchChannels(guildIdRef.current);
-        }
-      }
-    });
-
-    return () => {
-      subscription.remove();
     };
   }, []);
 
@@ -223,138 +205,6 @@ export default function AudioControllerScreen() {
     return () => clearInterval(interval);
   }, [isPlaying, duration]);
 
-  useEffect(() => {
-    let isMounted = true;
-    let statusTimeout: any;
-    let queueTimeout: any;
-
-    const runStatusLoop = async () => {
-      if (!isMounted) return;
-
-      try {
-        if (guildId) {
-          await fetchPlayerState();
-        } else {
-          await loadGuilds();
-        }
-      } catch (e) {
-        console.warn("Polling error:", e);
-      }
-
-      if (isMounted && (!guildId ? !guildIdRef.current : true)) {
-        statusTimeout = setTimeout(runStatusLoop, pollIntervalFast.current);
-      }
-    };
-
-    const runQueueLoop = async () => {
-      if (!isMounted) return;
-
-      try {
-        if (guildId) {
-          await fetchQueue(guildId);
-          await fetchSecurityStats();
-          // Always fetch player state over HTTP if WebSocket is disabled, disconnected, or in error
-          if (!useWebsocketsRef.current || connectionStatusRef.current !== 'connected') {
-            await fetchPlayerState();
-          }
-        }
-      } catch (e) {
-        console.warn("Queue polling error:", e);
-      }
-
-      if (isMounted) {
-        queueTimeout = setTimeout(runQueueLoop, pollIntervalSlow.current);
-      }
-    };
-
-    if (!guildId) {
-      // Initial startup: fetch server config once in parallel with initial guild discovery.
-      // Connection setup runs once guildId transitions from null to loaded.
-      void ensureConfig().catch(e => {
-        console.warn("Failed to fetch config, defaulting to polling", e);
-      });
-      void (async () => {
-        await loadGuilds();
-        if (isMounted && !guildIdRef.current) {
-          statusTimeout = setTimeout(runStatusLoop, pollIntervalFast.current);
-        }
-      })();
-
-      return () => {
-        isMounted = false;
-        clearTimeout(statusTimeout);
-        clearTimeout(queueTimeout);
-      };
-    }
-
-    const setupConnection = async () => {
-      // 1. Ensure Config (reuses initial startup fetch without duplicate GET /api/config)
-      try {
-        const config = await ensureConfig();
-        if (!isMounted) return;
-
-        // 2. Decide Mode
-        if (config.useWebsockets) {
-          // WebSocket Mode
-          console.log("Switching to WebSocket mode");
-          // Derive WS URL from API URL (strip trailing /api or /api/)
-          const wsBase = API_BASE_URL.replace(/\/api\/?$/, '');
-          WebSocketService.connect(
-            wsBase,
-            () => {
-              if (isMounted) {
-                setConnectionStatus('connected');
-                setErrorMessage(null);
-                void fetchPlayerState();
-                void fetchQueue(guildId);
-                WebSocketService.subscribe(`/topic/player/${guildId}`, (status: any) => {
-                  statusUpdateRef.current(status);
-                });
-              }
-            },
-            () => {
-              if (isMounted) {
-                setConnectionStatus('connecting');
-              }
-            },
-            (err: any) => {
-              if (isMounted) {
-                console.error("WS Error", err);
-                setConnectionStatus('error');
-                const msg = typeof err === 'string' ? err : err?.message || "WebSocket connection failed";
-                setErrorMessage(msg);
-              }
-            }
-          );
-        } else {
-          // Polling Mode
-          console.log("Switching to Polling mode");
-          statusTimeout = setTimeout(runStatusLoop, pollIntervalFast.current);
-        }
-      } catch (e) {
-        if (!isMounted) return;
-        console.warn("Failed to fetch config, defaulting to polling", e);
-        // Fallback polling
-        statusTimeout = setTimeout(runStatusLoop, pollIntervalFast.current);
-      }
-
-      // Queue & Security Polling (skips player HTTP poll while STOMP WS is connected)
-      queueTimeout = setTimeout(() => {
-        void runQueueLoop();
-      }, pollIntervalSlow.current);
-    };
-
-    void setupConnection();
-
-    return () => {
-      isMounted = false;
-      clearTimeout(statusTimeout);
-      clearTimeout(queueTimeout);
-      WebSocketService.disconnect();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guildId]);
-
   const fetchChannels = async (gid: string) => {
     try {
       const chans = await UkuleleApi.getChannels(gid);
@@ -376,14 +226,47 @@ export default function AudioControllerScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    if (!guildId) return;
-    void fetchDiagnosticsSummary();
-    const diagInterval = setInterval(() => {
-      void fetchDiagnosticsSummary();
-    }, 300000);
-    return () => clearInterval(diagInterval);
-  }, [guildId, fetchDiagnosticsSummary]);
+  const handleUnauthorized = (message?: string) => {
+    if (hasStaticApiToken()) {
+      setConnectionStatus('error');
+      setErrorMessage(message || 'Unauthorized (401)');
+      return;
+    }
+    authRequiredRef.current = true;
+    setAuthRequired(true);
+    setTokenError(message || 'API token required or invalid (401).');
+    setTokenModalVisible(true);
+    WebSocketService.disconnect();
+    setConnectionStatus('error');
+    setErrorMessage('Authentication required');
+  };
+
+  const handleSaveToken = (token: string) => {
+    WebSocketService.disconnect();
+    setApiToken(token);
+    setTokenError(null);
+    authRequiredRef.current = false;
+    setAuthRequired(false);
+    setTokenModalVisible(false);
+    setConnectionStatus('connecting');
+    setErrorMessage(null);
+    if (!guildIdRef.current) {
+      void loadGuilds();
+    }
+  };
+
+  const handleClearToken = () => {
+    WebSocketService.disconnect();
+    clearApiToken();
+    authRequiredRef.current = true;
+    setAuthRequired(true);
+    guildIdRef.current = null;
+    setGuildId(null);
+    setTokenError(null);
+    setTokenModalVisible(true);
+    setConnectionStatus('error');
+    setErrorMessage('Authentication required');
+  };
 
   const loadGuilds = async () => {
     try {
@@ -413,6 +296,10 @@ export default function AudioControllerScreen() {
 
     } catch (e: any) {
       if (!isMountedRef.current) return;
+      if (e instanceof UnauthorizedError || e?.status === 401) {
+        handleUnauthorized(e.message);
+        return;
+      }
       console.error('Failed to load guilds', e);
       setConnectionStatus('error');
       setErrorMessage(e.message || "Failed to connect to server");
@@ -427,6 +314,10 @@ export default function AudioControllerScreen() {
       // console.log("DEBUG: fetchPlayerState status:", JSON.stringify(status));
       statusUpdateRef.current(status);
     } catch (e: any) {
+      if (e instanceof UnauthorizedError || e?.status === 401) {
+        handleUnauthorized(e.message);
+        return;
+      }
       console.error("fetchPlayerState error:", e);
       setConnectionStatus('error');
       let msg = e.message || "Unknown error";
@@ -451,6 +342,7 @@ export default function AudioControllerScreen() {
     // Also ignore updates for 3s after a user seek to prevent optimistic state fightback.
     if (status.currentTrack) {
       setDuration(status.currentTrack.duration);
+      // eslint-disable-next-line react-hooks/purity
       if (Date.now() - lastSeekTime.current > 3000) {
         if (Math.abs(status.currentTrack.position - position) > 2000) {
           setPosition(status.currentTrack.position);
@@ -462,6 +354,7 @@ export default function AudioControllerScreen() {
     }
 
     // Volume Sync
+    // eslint-disable-next-line react-hooks/purity
     if (Date.now() - lastVolumeUpdate.current > 2000) {
       setVolume(status.volume / 1000);
     }
@@ -514,6 +407,7 @@ export default function AudioControllerScreen() {
       }
     }
 
+    // eslint-disable-next-line react-hooks/purity
     if (Date.now() - lastFadeUpdate.current > 1500) {
       if (status.trackFade !== undefined) {
         setAutoFadeIn(status.trackFade);
@@ -575,6 +469,198 @@ export default function AudioControllerScreen() {
       // console.warn("Failed to fetch queue");
     }
   }, []);
+
+  useEffect(() => {
+    statusUpdateRef.current = handlePlayerStatusUpdate;
+  });
+
+  // AppState Reconnection
+  useEffect(() => {
+    if (Platform.OS === 'web') {
+      return;
+    }
+
+    const subscription = AppState.addEventListener('change', nextAppState => {
+      if (nextAppState === 'background' || nextAppState === 'inactive') {
+        if (backgroundedAtRef.current === null) {
+          backgroundedAtRef.current = Date.now();
+        }
+      } else if (nextAppState === 'active') {
+        if (authRequiredRef.current) return;
+        const backgroundedAt = backgroundedAtRef.current;
+        backgroundedAtRef.current = null;
+        const wasBackgroundedLong = backgroundedAt !== null && Date.now() - backgroundedAt > 20000;
+        if (useWebsocketsRef.current && (!WebSocketService.isConnected() || wasBackgroundedLong)) {
+          WebSocketService.forceReconnect();
+        }
+        if (guildIdRef.current) {
+          void fetchChannels(guildIdRef.current);
+        }
+      }
+    });
+
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!guildId || authRequired) return;
+    const pollDiag = () => {
+      void UkuleleApi.getDiagnostics()
+        .then(diag => {
+          if (isMountedRef.current) {
+            setLastCanary(diag.lastCanary ?? null);
+          }
+        })
+        .catch(() => {});
+    };
+    pollDiag();
+    const diagInterval = setInterval(pollDiag, 300000);
+    return () => clearInterval(diagInterval);
+  }, [guildId, authRequired]);
+
+  useEffect(() => {
+    let isMounted = true;
+    let statusTimeout: any;
+    let queueTimeout: any;
+
+    if (authRequired) {
+      clearTimeout(statusTimeout);
+      clearTimeout(queueTimeout);
+      WebSocketService.disconnect();
+      return () => {
+        isMounted = false;
+        clearTimeout(statusTimeout);
+        clearTimeout(queueTimeout);
+      };
+    }
+
+    const runStatusLoop = async () => {
+      if (!isMounted || authRequiredRef.current) return;
+
+      try {
+        if (guildId) {
+          await fetchPlayerState();
+        } else {
+          await loadGuilds();
+        }
+      } catch (e) {
+        console.warn("Polling error:", e);
+      }
+
+      if (isMounted && !authRequiredRef.current && (!guildId ? !guildIdRef.current : true)) {
+        statusTimeout = setTimeout(runStatusLoop, pollIntervalFast.current);
+      }
+    };
+
+    const runQueueLoop = async () => {
+      if (!isMounted || authRequiredRef.current) return;
+
+      try {
+        if (guildId) {
+          await fetchQueue(guildId);
+          await fetchSecurityStats();
+          // Always fetch player state over HTTP if WebSocket is disabled, disconnected, or in error
+          if (!useWebsocketsRef.current || connectionStatusRef.current !== 'connected') {
+            await fetchPlayerState();
+          }
+        }
+      } catch (e) {
+        console.warn("Queue polling error:", e);
+      }
+
+      if (isMounted && !authRequiredRef.current) {
+        queueTimeout = setTimeout(runQueueLoop, pollIntervalSlow.current);
+      }
+    };
+
+    if (!guildId) {
+      void ensureConfig().catch(e => {
+        if (e instanceof UnauthorizedError || e?.status === 401) {
+          handleUnauthorized(e.message);
+          return;
+        }
+        console.warn("Failed to fetch config, defaulting to polling", e);
+      });
+      void (async () => {
+        await loadGuilds();
+        if (isMounted && !authRequiredRef.current && !guildIdRef.current) {
+          statusTimeout = setTimeout(runStatusLoop, pollIntervalFast.current);
+        }
+      })();
+
+      return () => {
+        isMounted = false;
+        clearTimeout(statusTimeout);
+        clearTimeout(queueTimeout);
+      };
+    }
+
+    const setupConnection = async () => {
+      try {
+        const config = await ensureConfig();
+        if (!isMounted) return;
+
+        if (config.useWebsockets) {
+          console.log("Switching to WebSocket mode");
+          const wsBase = getApiBaseUrl().replace(/\/api\/?$/, '');
+          WebSocketService.connect(
+            wsBase,
+            () => {
+              if (isMounted) {
+                setConnectionStatus('connected');
+                setErrorMessage(null);
+                void fetchPlayerState();
+                void fetchQueue(guildId);
+                WebSocketService.subscribe(`/topic/player/${guildId}`, (status: any) => {
+                  statusUpdateRef.current(status);
+                });
+              }
+            },
+            () => {
+              if (isMounted) {
+                setConnectionStatus('connecting');
+              }
+            },
+            (err: any) => {
+              if (isMounted) {
+                console.error("WS Error", err);
+                const msg = typeof err === 'string' ? err : err?.message || "WebSocket connection failed";
+                if (typeof msg === 'string' && msg.toLowerCase().includes('unauthorized')) {
+                  handleUnauthorized(msg);
+                  return;
+                }
+                setConnectionStatus('error');
+                setErrorMessage(msg);
+              }
+            }
+          );
+        } else {
+          console.log("Switching to Polling mode");
+          statusTimeout = setTimeout(runStatusLoop, pollIntervalFast.current);
+        }
+      } catch (e) {
+        if (!isMounted) return;
+        console.warn("Failed to fetch config, defaulting to polling", e);
+        statusTimeout = setTimeout(runStatusLoop, pollIntervalFast.current);
+      }
+
+      queueTimeout = setTimeout(() => {
+        void runQueueLoop();
+      }, pollIntervalSlow.current);
+    };
+
+    void setupConnection();
+
+    return () => {
+      isMounted = false;
+      clearTimeout(statusTimeout);
+      clearTimeout(queueTimeout);
+      WebSocketService.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guildId, authRequired]);
 
   const confirmAsync = (title: string, message: string, confirmText: string): Promise<boolean> =>
     new Promise((resolve) => {
@@ -971,6 +1057,16 @@ export default function AudioControllerScreen() {
               <View style={styles.warningBadge} testID="diagnostics-warning-badge" />
             )}
           </TouchableOpacity>
+          {!hasStaticApiToken() && (
+            <TouchableOpacity
+              onPress={() => setTokenModalVisible(true)}
+              accessibilityLabel="API Token Settings"
+              testID="token-settings-button"
+              style={styles.diagnosticsButton}
+            >
+              <Ionicons name="key-outline" size={18} color={headerIconColor} />
+            </TouchableOpacity>
+          )}
           {unauthorizedAttempts > 0 && (
             <TouchableOpacity onPress={() => {
               Alert.alert(
@@ -1059,6 +1155,15 @@ export default function AudioControllerScreen() {
             void fetchDiagnosticsSummary();
           }}
           onDiagnosticsUpdated={(d) => setLastCanary(d.lastCanary ?? null)}
+        />
+
+        <TokenModal
+          visible={tokenModalVisible}
+          required={authRequired}
+          initialError={tokenError}
+          onSave={handleSaveToken}
+          onClear={handleClearToken}
+          onClose={() => setTokenModalVisible(false)}
         />
       </ThemedView>
       <View style={{ position: 'absolute', bottom: 20, right: 20, opacity: 0.5 }}>

@@ -1,4 +1,14 @@
-import { API_BASE_URL, UkuleleApi } from '../constants/ukulele-api';
+import { Platform } from 'react-native';
+import {
+  API_BASE_URL,
+  clearApiToken,
+  getApiBaseUrl,
+  getApiToken,
+  getHeaders,
+  setApiToken,
+  UkuleleApi,
+  UnauthorizedError,
+} from '../constants/ukulele-api';
 
 describe('UkuleleApi Constants', () => {
   it('should have a valid base URL', () => {
@@ -377,6 +387,56 @@ describe('UkuleleApi Methods', () => {
         body: JSON.stringify({ channelId: 'c1', allowEmptyChannel: false }),
       })
     );
+  });
+
+  it('throws UnauthorizedError on HTTP 401 in getGuilds and ensureOk', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false, status: 401 });
+    await expect(UkuleleApi.getGuilds()).rejects.toBeInstanceOf(UnauthorizedError);
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      text: async () => JSON.stringify({ message: 'Invalid token' }),
+    });
+    await expect(UkuleleApi.getPlayer('123')).rejects.toBeInstanceOf(UnauthorizedError);
+  });
+
+  it('resolves dynamic token and lazy web origin fallback when env vars are unset', () => {
+    const origUrl = process.env.EXPO_PUBLIC_UKULELE_API_URL;
+    const origToken = process.env.EXPO_PUBLIC_UKULELE_API_TOKEN;
+    const origOS = Platform.OS;
+    const origWindow = (global as any).window;
+
+    try {
+      delete process.env.EXPO_PUBLIC_UKULELE_API_URL;
+      delete process.env.EXPO_PUBLIC_UKULELE_API_TOKEN;
+      Platform.OS = 'web';
+      const storage: Record<string, string> = {};
+      (global as any).window = {
+        location: { origin: 'https://ukulele.example.com:11111' },
+        localStorage: {
+          getItem: (k: string) => storage[k] ?? null,
+          setItem: (k: string, v: string) => { storage[k] = v; },
+          removeItem: (k: string) => { delete storage[k]; },
+        },
+      };
+
+      expect(getApiBaseUrl()).toBe('https://ukulele.example.com:11111/api');
+      expect(getApiToken()).toBeUndefined();
+      expect(getHeaders()['Authorization']).toBeUndefined();
+
+      setApiToken('  my-secret-token  ');
+      expect(getApiToken()).toBe('my-secret-token');
+      expect(getHeaders()['Authorization']).toBe('Bearer my-secret-token');
+
+      clearApiToken();
+      expect(getApiToken()).toBeUndefined();
+    } finally {
+      if (origUrl !== undefined) process.env.EXPO_PUBLIC_UKULELE_API_URL = origUrl;
+      if (origToken !== undefined) process.env.EXPO_PUBLIC_UKULELE_API_TOKEN = origToken;
+      Platform.OS = origOS;
+      (global as any).window = origWindow;
+    }
   });
 });
 

@@ -2,7 +2,7 @@ import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { Alert, AppState, Platform } from 'react-native';
 import AudioControllerScreen from '@/app/index';
-import { UkuleleApi } from '@/constants/ukulele-api';
+import { getApiBaseUrl, getApiToken, hasStaticApiToken, setApiToken, UkuleleApi, UnauthorizedError } from '@/constants/ukulele-api';
 import WebSocketService from '@/services/WebSocketService';
 
 jest.mock('@expo/vector-icons', () => ({
@@ -20,9 +20,23 @@ jest.mock('react-native-safe-area-context', () => {
   };
 });
 
-jest.mock('@/constants/ukulele-api', () => ({
-  API_BASE_URL: 'http://localhost:8080/api',
-  UkuleleApi: {
+jest.mock('@/constants/ukulele-api', () => {
+  class MockUnauthorizedError extends Error {
+    status = 401;
+    constructor(message = 'Unauthorized (401)') {
+      super(message);
+      this.name = 'UnauthorizedError';
+    }
+  }
+  return {
+    API_BASE_URL: 'http://localhost:8080/api',
+    UnauthorizedError: MockUnauthorizedError,
+    getApiBaseUrl: jest.fn(() => 'http://localhost:8080/api'),
+    getApiToken: jest.fn(() => 'test-token'),
+    setApiToken: jest.fn(),
+    clearApiToken: jest.fn(),
+    hasStaticApiToken: jest.fn(() => false),
+    UkuleleApi: {
     getConfig: jest.fn(),
     getGuilds: jest.fn(),
     getChannels: jest.fn(),
@@ -49,7 +63,8 @@ jest.mock('@/constants/ukulele-api', () => ({
     getDiagnostics: jest.fn(),
     runPlaybackCanary: jest.fn(),
   },
-}));
+  };
+});
 
 jest.mock('@/services/WebSocketService', () => ({
   __esModule: true,
@@ -86,6 +101,9 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
       return { remove: jest.fn() } as any;
     });
 
+    (getApiBaseUrl as jest.Mock).mockReturnValue('http://localhost:8080/api');
+    (getApiToken as jest.Mock).mockReturnValue('test-token');
+    (hasStaticApiToken as jest.Mock).mockReturnValue(false);
     (UkuleleApi.getConfig as jest.Mock).mockResolvedValue({
       useWebsockets: true,
       pollIntervalFast: 2500,
@@ -319,6 +337,44 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
     expect(UkuleleApi.resume).toHaveBeenCalledWith('guild-1', 'chan-1', true);
 
     alertSpy.mockRestore();
+    unmount();
+  });
+
+  it('pauses all API/WS traffic when token is missing and resumes after saving token', async () => {
+    let storedToken: string | undefined;
+    (getApiToken as jest.Mock).mockImplementation(() => storedToken);
+    (setApiToken as jest.Mock).mockImplementation((t: string) => { storedToken = t; });
+
+    const { getByTestId, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    expect(UkuleleApi.getConfig).not.toHaveBeenCalled();
+    expect(UkuleleApi.getGuilds).not.toHaveBeenCalled();
+    expect(WebSocketService.connect).not.toHaveBeenCalled();
+
+    fireEvent.changeText(getByTestId('token-input'), 'fresh-token');
+    fireEvent.press(getByTestId('token-save-button'));
+    await flushMicrotasks();
+
+    expect(setApiToken).toHaveBeenCalledWith('fresh-token');
+    expect(UkuleleApi.getGuilds).toHaveBeenCalled();
+    expect(WebSocketService.connect).toHaveBeenCalledWith(
+      'http://localhost:8080',
+      expect.any(Function),
+      expect.any(Function),
+      expect.any(Function)
+    );
+    unmount();
+  });
+
+  it('halts polling and disconnects WebSocket on 401 UnauthorizedError', async () => {
+    (UkuleleApi.getGuilds as jest.Mock).mockRejectedValueOnce(new UnauthorizedError('Bad token'));
+
+    const { getByTestId, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    expect(WebSocketService.disconnect).toHaveBeenCalled();
+    expect(getByTestId('token-error-text')).toBeTruthy();
     unmount();
   });
 });

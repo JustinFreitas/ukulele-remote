@@ -1,4 +1,5 @@
 import WebSocketService from '../services/WebSocketService';
+import { clearApiToken, setApiToken } from '../constants/ukulele-api';
 import { Client } from '@stomp/stompjs';
 
 jest.mock('@stomp/stompjs');
@@ -45,6 +46,11 @@ describe('WebSocketService', () => {
             heartbeatOutgoing: 20000,
         }));
         expect(mockClientInstance.activate).toHaveBeenCalled();
+
+        setApiToken('dynamic-ws-token');
+        mockClientInstance.beforeConnect();
+        expect(mockClientInstance.connectHeaders).toEqual({ Authorization: 'Bearer dynamic-ws-token' });
+        clearApiToken();
     });
 
     it('subscribes to topic and parses incoming JSON payload', () => {
