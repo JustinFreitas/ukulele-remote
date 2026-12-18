@@ -377,4 +377,21 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
     expect(getByTestId('token-error-text')).toBeTruthy();
     unmount();
   });
+
+  it('reconnects WebSocket when token is updated via header key button while already connected', async () => {
+    const { getByTestId, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    expect(WebSocketService.connect).toHaveBeenCalledTimes(1);
+
+    fireEvent.press(getByTestId('token-settings-button'));
+    fireEvent.changeText(getByTestId('token-input'), 'rotated-token');
+    fireEvent.press(getByTestId('token-save-button'));
+    await flushMicrotasks();
+
+    expect(setApiToken).toHaveBeenCalledWith('rotated-token');
+    expect(WebSocketService.disconnect).toHaveBeenCalled();
+    expect(WebSocketService.connect).toHaveBeenCalledTimes(2);
+    unmount();
+  });
 });

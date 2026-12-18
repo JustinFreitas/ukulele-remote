@@ -31,8 +31,12 @@ export const getApiToken = (): string | undefined => {
     const staticToken = process.env.EXPO_PUBLIC_UKULELE_API_TOKEN?.trim();
     if (staticToken) return staticToken;
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        const stored = window.localStorage.getItem(TOKEN_STORAGE_KEY)?.trim();
-        return stored || undefined;
+        try {
+            const stored = window.localStorage.getItem(TOKEN_STORAGE_KEY)?.trim();
+            if (stored) return stored;
+        } catch {
+            // Fall back to in-memory token when localStorage is restricted
+        }
     }
     return inMemoryToken;
 };
@@ -45,14 +49,22 @@ export const setApiToken = (token: string): void => {
     }
     inMemoryToken = trimmed;
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
+        try {
+            window.localStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
+        } catch {
+            // Fall back to in-memory token when localStorage is restricted
+        }
     }
 };
 
 export const clearApiToken = (): void => {
     inMemoryToken = undefined;
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+        try {
+            window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+        } catch {
+            // Ignore restricted storage
+        }
     }
 };
 

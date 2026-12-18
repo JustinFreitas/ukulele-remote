@@ -79,6 +79,7 @@ export default function AudioControllerScreen() {
   const [authRequired, setAuthRequired] = useState<boolean>(() => !getApiToken());
   const [tokenModalVisible, setTokenModalVisible] = useState<boolean>(() => !getApiToken());
   const [tokenError, setTokenError] = useState<string | null>(null);
+  const [tokenEpoch, setTokenEpoch] = useState(0);
   const authRequiredRef = useRef<boolean>(authRequired);
   const headerIconColor = useThemeColor({}, 'icon');
 
@@ -250,9 +251,8 @@ export default function AudioControllerScreen() {
     setTokenModalVisible(false);
     setConnectionStatus('connecting');
     setErrorMessage(null);
-    if (!guildIdRef.current) {
-      void loadGuilds();
-    }
+    configLoadedRef.current = false;
+    setTokenEpoch(e => e + 1);
   };
 
   const handleClearToken = () => {
@@ -518,7 +518,7 @@ export default function AudioControllerScreen() {
     pollDiag();
     const diagInterval = setInterval(pollDiag, 300000);
     return () => clearInterval(diagInterval);
-  }, [guildId, authRequired]);
+  }, [guildId, authRequired, tokenEpoch]);
 
   useEffect(() => {
     let isMounted = true;
@@ -660,7 +660,7 @@ export default function AudioControllerScreen() {
       WebSocketService.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guildId, authRequired]);
+  }, [guildId, authRequired, tokenEpoch]);
 
   const confirmAsync = (title: string, message: string, confirmText: string): Promise<boolean> =>
     new Promise((resolve) => {
