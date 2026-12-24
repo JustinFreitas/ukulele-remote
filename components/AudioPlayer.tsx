@@ -26,6 +26,12 @@ type Props = {
     isReplayGainEnabled?: boolean;
     cacheState?: TrackCacheState;
     hasNext?: boolean;
+    hasPrev?: boolean;
+    isDucked?: boolean;
+    isFadedOut?: boolean;
+    isFadeSkipping?: boolean;
+    onToggleDuck?: () => void;
+    onFadeSkip?: () => void;
     onFadeIn: () => void;
     onFadeOut: () => void;
     onStop: () => void;
@@ -37,7 +43,7 @@ type Props = {
     autoFadeIn: boolean;
 };
 
-export function AudioPlayer({ isPlaying, onPlayPause, onNext, onPrev, volume, onVolumeChange, currentTrack, minVolume, maxVolume, position, duration, onSeek, isReplayGain, replayGainDb, isReplayGainEnabled, cacheState, hasNext = true, onFadeIn, onFadeOut, onStop, onShuffle, onToggleRepeat, onToggleLoop, repeat, loop, autoFadeIn }: Props) {
+export function AudioPlayer({ isPlaying, onPlayPause, onNext, onPrev, volume, onVolumeChange, currentTrack, minVolume, maxVolume, position, duration, onSeek, isReplayGain, replayGainDb, isReplayGainEnabled, cacheState, hasNext = true, hasPrev = false, isDucked = false, isFadedOut = false, isFadeSkipping = false, onToggleDuck, onFadeSkip, onFadeIn, onFadeOut, onStop, onShuffle, onToggleRepeat, onToggleLoop, repeat, loop, autoFadeIn }: Props) {
     const iconColor = useThemeColor({}, 'text');
     const trackColor = useThemeColor({ light: '#e0e0e0', dark: '#333333' }, 'text');
     const buttonBgColor = useThemeColor({ light: '#eee', dark: '#2c2c2e' }, 'background');
@@ -48,6 +54,9 @@ export function AudioPlayer({ isPlaying, onPlayPause, onNext, onPrev, volume, on
     const fadeOutIconColor = useThemeColor({ light: 'black', dark: '#ff8a80' }, 'text');
     const defaultFadeInIconColor = useThemeColor({ light: 'black', dark: '#81c784' }, 'text');
     const fadeInIconColor = autoFadeIn ? 'white' : defaultFadeInIconColor;
+    const duckActiveColor = '#F57C00';
+    const duckTextColor = isDucked ? '#ffffff' : buttonTextColor;
+    const fadeSkipDisabled = !onFadeSkip || !currentTrack || !isPlaying || isFadedOut || isFadeSkipping;
     const [barWidth, setBarWidth] = React.useState(0);
 
     let stepSmall = Config.VOL_STEP_SMALL;
@@ -112,7 +121,7 @@ export function AudioPlayer({ isPlaying, onPlayPause, onNext, onPrev, volume, on
             <SeekBar position={position} duration={duration} onSeek={onSeek} />
 
             <View style={styles.controls}>
-                <TouchableOpacity onPress={onPrev} style={{ opacity: 0.3 }} testID="prev-button">
+                <TouchableOpacity onPress={onPrev} disabled={!hasPrev} style={{ opacity: hasPrev ? 1.0 : 0.3 }} testID="prev-button">
                     <Ionicons name="play-skip-back" size={32} color={iconColor} />
                 </TouchableOpacity>
 
@@ -203,6 +212,48 @@ export function AudioPlayer({ isPlaying, onPlayPause, onNext, onPrev, volume, on
                         <Ionicons name="trending-up" size={16} color={fadeInIconColor} />
                     </TouchableOpacity>
                 </View>
+            </View>
+
+            <View style={styles.secondaryControls}>
+                <TouchableOpacity
+                    onPress={onToggleDuck}
+                    disabled={!onToggleDuck}
+                    style={[
+                        styles.pillButton,
+                        { backgroundColor: isDucked ? duckActiveColor : buttonBgColor },
+                        !onToggleDuck && { opacity: 0.4 },
+                    ]}
+                    accessibilityLabel={isDucked ? 'Unduck audio' : 'Duck audio'}
+                    accessibilityState={{ selected: isDucked }}
+                    testID="duck-button"
+                >
+                    <Ionicons
+                        name={isDucked ? 'mic' : 'mic-outline'}
+                        size={15}
+                        color={duckTextColor}
+                    />
+                    <ThemedText style={[styles.pillButtonText, { color: duckTextColor }]}>
+                        {isDucked ? 'Ducked' : 'Duck'}
+                    </ThemedText>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                    onPress={onFadeSkip}
+                    disabled={fadeSkipDisabled}
+                    style={[
+                        styles.pillButton,
+                        { backgroundColor: buttonBgColor },
+                        fadeSkipDisabled && { opacity: 0.4 },
+                    ]}
+                    accessibilityLabel="Fade and skip"
+                    accessibilityState={{ disabled: fadeSkipDisabled }}
+                    testID="fade-skip-button"
+                >
+                    <Ionicons name="play-forward-outline" size={15} color={buttonTextColor} />
+                    <ThemedText style={[styles.pillButtonText, { color: buttonTextColor }]}>
+                        {isFadeSkipping ? 'Fading...' : 'Fade & Skip'}
+                    </ThemedText>
+                </TouchableOpacity>
             </View>
         </ThemedView>
     );
@@ -301,6 +352,26 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 8,
         width: 55
+    },
+    secondaryControls: {
+        flexDirection: 'row',
+        justifyContent: 'center',
+        alignItems: 'center',
+        gap: 10,
+        marginTop: 12,
+    },
+    pillButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        paddingVertical: 6,
+        paddingHorizontal: 14,
+        borderRadius: 16,
+    },
+    pillButtonText: {
+        fontSize: 13,
+        fontWeight: '600',
     },
     volLabel: {
         fontWeight: 'bold',

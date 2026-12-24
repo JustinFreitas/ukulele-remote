@@ -111,6 +111,15 @@ export interface TrackDto {
     cacheState?: TrackCacheState;
 }
 
+export interface PlayerEventDto {
+    id: string;
+    type: string;
+    code: string;
+    source?: string | null;
+    message: string;
+    timestampMs: number;
+}
+
 export interface PlayerStatusDto {
     guildId: string;
     isPaused: boolean;
@@ -126,7 +135,58 @@ export interface PlayerStatusDto {
     channelId?: string;
     trackFade?: boolean;
     isFadedOut?: boolean;
+    isDucked?: boolean;
+    historySize?: number;
+    canGoPrevious?: boolean;
+    lastError?: PlayerEventDto | null;
+    activePresetId?: number | null;
     cacheStats?: CacheStatsDto | null;
+}
+
+export interface LibraryItemDto {
+    token: string;
+    name: string;
+    relativePath: string;
+    isDirectory: boolean;
+}
+
+export interface LibrarySearchResponseDto {
+    items: LibraryItemDto[];
+    total: number;
+    offset: number;
+    limit: number;
+    hasMore: boolean;
+    indexedCount: number;
+}
+
+export interface SearchResultDto {
+    title: string;
+    author: string;
+    uri: string;
+    duration: number;
+}
+
+export interface ScenePresetDto {
+    id: number;
+    guildId: string;
+    name: string;
+    tracks: string;
+    volume?: number | null;
+    repeatTrack: boolean;
+    queueLooping: boolean;
+    trackFade: boolean;
+    isDucked: boolean;
+    updatedAt: number;
+}
+
+export interface ScenePresetRequest {
+    name: string;
+    tracks: string;
+    volume?: number | null;
+    repeatTrack?: boolean;
+    queueLooping?: boolean;
+    trackFade?: boolean;
+    isDucked?: boolean;
 }
 
 export interface VoiceChannelDto {
@@ -154,6 +214,15 @@ export interface CacheDiagnosticsDto {
     entryCount: number;
 }
 
+export interface CipherHealthDto {
+    configured: boolean;
+    endpoint: string | null;
+    ok: boolean | null;
+    latencyMs: number | null;
+    error: string | null;
+    checkedAtEpochMs?: number | null;
+}
+
 export interface DiagnosticsDto {
     version: string;
     uptimeMs: number;
@@ -162,6 +231,7 @@ export interface DiagnosticsDto {
     jvm: JvmDiagnosticsDto;
     cache: CacheDiagnosticsDto;
     lastCanary?: PlaybackCanaryDto | null;
+    cipher?: CipherHealthDto | null;
 }
 
 export interface PlaybackCanaryDto {
@@ -235,14 +305,29 @@ export const UkuleleApi = {
         return res.json();
     },
 
-    play: async (guildId: string, url: string, channelId?: string, fadeIn?: boolean, allowEmptyChannel: boolean = true) => {
+    play: async (guildId: string, url: string, channelId?: string, fadeIn?: boolean, allowEmptyChannel: boolean = true, playNext?: boolean) => {
         const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/play`, {
             method: 'POST',
             headers: getHeaders(),
-            body: JSON.stringify({ url, channelId, fadeIn: !!fadeIn, allowEmptyChannel }),
+            body: JSON.stringify({
+                url,
+                channelId,
+                fadeIn: !!fadeIn,
+                allowEmptyChannel,
+                ...(playNext ? { playNext: true } : {}),
+            }),
             timeout: 10000,
         });
         await ensureOk(res, 'Failed to play track');
+    },
+
+    previous: async (guildId: string, force?: boolean) => {
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/previous`, {
+            method: 'POST',
+            headers: getHeaders(),
+            ...(force !== undefined ? { body: JSON.stringify({ force }) } : {}),
+        });
+        await ensureOk(res, 'Failed to go to previous track');
     },
 
     pause: async (guildId: string) => {
@@ -260,13 +345,27 @@ export const UkuleleApi = {
         await ensureOk(res, 'Failed to resume');
     },
 
-    skip: async (guildId: string, index?: number) => {
+    skip: async (guildId: string, index?: number, fade?: boolean) => {
+        const payload = {
+            ...(index !== undefined ? { index } : {}),
+            ...(fade ? { fade: true } : {}),
+        };
+        const hasBody = Object.keys(payload).length > 0;
         const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/skip`, {
             method: 'POST',
             headers: getHeaders(),
-            body: index !== undefined ? JSON.stringify({ index }) : undefined
+            body: hasBody ? JSON.stringify(payload) : undefined,
         });
         await ensureOk(res, 'Failed to skip');
+    },
+
+    setDuck: async (guildId: string, duck: boolean) => {
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/duck`, {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify({ duck }),
+        });
+        await ensureOk(res, 'Failed to set duck');
     },
 
     setVolume: async (guildId: string, volume: number) => {
@@ -420,5 +519,72 @@ export const UkuleleApi = {
         });
         await ensureOk(res, 'Failed to run playback canary');
         return res.json();
-    }
+    },
+
+    searchLibrary: async (q: string, offset: number = 0, limit: number = 50): Promise<LibrarySearchResponseDto> => {
+        const params = new URLSearchParams({
+            q,
+            offset: String(offset),
+            limit: String(limit),
+        });
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/library/search?${params.toString()}`, {
+            headers: getHeaders(),
+            timeout: 5000,
+        });
+        await ensureOk(res, 'Failed to search library');
+        return res.json();
+    },
+
+    searchRemote: async (q: string, limit: number = 5): Promise<SearchResultDto[]> => {
+        const params = new URLSearchParams({
+            q,
+            limit: String(limit),
+        });
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/search?${params.toString()}`, {
+            headers: getHeaders(),
+            timeout: 10000,
+        });
+        await ensureOk(res, 'Failed to search YouTube');
+        return res.json();
+    },
+
+    getPresets: async (guildId: string): Promise<ScenePresetDto[]> => {
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/presets`, {
+            headers: getHeaders(),
+        });
+        await ensureOk(res, 'Failed to fetch presets');
+        return res.json();
+    },
+
+    savePreset: async (guildId: string, req: ScenePresetRequest): Promise<ScenePresetDto> => {
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/presets`, {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify(req),
+        });
+        await ensureOk(res, 'Failed to save preset');
+        return res.json();
+    },
+
+    deletePreset: async (guildId: string, presetId: number): Promise<void> => {
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/presets/${presetId}`, {
+            method: 'DELETE',
+            headers: getHeaders(),
+        });
+        await ensureOk(res, 'Failed to delete preset');
+    },
+
+    activatePreset: async (
+        guildId: string,
+        presetId: number,
+        opts?: { channelId?: string; fade?: boolean; allowEmptyChannel?: boolean }
+    ): Promise<void> => {
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/presets/${presetId}/activate`, {
+            method: 'POST',
+            headers: getHeaders(),
+            ...(opts !== undefined ? { body: JSON.stringify(opts) } : {}),
+            timeout: 10000,
+        });
+        await ensureOk(res, 'Failed to activate preset');
+    },
 };

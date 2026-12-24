@@ -99,4 +99,82 @@ describe('AudioPlayer UI Interactions', () => {
     expect(getByTestId('cache-state-badge')).toBeTruthy();
     expect(getByText('RAM')).toBeTruthy();
   });
+
+  it('disables prev-button when hasPrev is false and enables it when true', () => {
+    const onPrev = jest.fn();
+    const { getByTestId, rerender } = render(
+      <AudioPlayer {...mockProps} onPrev={onPrev} hasPrev={false} />
+    );
+
+    expect(getByTestId('prev-button').props.accessibilityState?.disabled).toBe(true);
+    fireEvent.press(getByTestId('prev-button'));
+    expect(onPrev).not.toHaveBeenCalled();
+
+    rerender(<AudioPlayer {...mockProps} onPrev={onPrev} hasPrev={true} />);
+    expect(getByTestId('prev-button').props.accessibilityState?.disabled).toBe(false);
+    fireEvent.press(getByTestId('prev-button'));
+    expect(onPrev).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Duck and Fade & Skip pills in secondary row and respects disabled states', () => {
+    const onToggleDuck = jest.fn();
+    const onFadeSkip = jest.fn();
+    const { getByTestId, getByText, rerender } = render(
+      <AudioPlayer
+        {...mockProps}
+        isPlaying={true}
+        isDucked={false}
+        isFadedOut={false}
+        isFadeSkipping={false}
+        onToggleDuck={onToggleDuck}
+        onFadeSkip={onFadeSkip}
+      />
+    );
+
+    expect(getByText('Duck')).toBeTruthy();
+    expect(getByText('Fade & Skip')).toBeTruthy();
+
+    fireEvent.press(getByTestId('duck-button'));
+    expect(onToggleDuck).toHaveBeenCalledTimes(1);
+
+    fireEvent.press(getByTestId('fade-skip-button'));
+    expect(onFadeSkip).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <AudioPlayer
+        {...mockProps}
+        isPlaying={true}
+        isDucked={true}
+        isFadedOut={true}
+        onToggleDuck={onToggleDuck}
+        onFadeSkip={onFadeSkip}
+      />
+    );
+
+    expect(getByText('Ducked')).toBeTruthy();
+    expect(getByTestId('duck-button').props.accessibilityState?.selected).toBe(true);
+    expect(getByTestId('fade-skip-button').props.accessibilityState?.disabled).toBe(true);
+
+    rerender(
+      <AudioPlayer
+        {...mockProps}
+        isPlaying={false}
+        onToggleDuck={onToggleDuck}
+        onFadeSkip={onFadeSkip}
+      />
+    );
+    expect(getByTestId('fade-skip-button').props.accessibilityState?.disabled).toBe(true);
+
+    rerender(
+      <AudioPlayer
+        {...mockProps}
+        isPlaying={true}
+        isFadeSkipping={true}
+        onToggleDuck={onToggleDuck}
+        onFadeSkip={onFadeSkip}
+      />
+    );
+    expect(getByText('Fading...')).toBeTruthy();
+    expect(getByTestId('fade-skip-button').props.accessibilityState?.disabled).toBe(true);
+  });
 });

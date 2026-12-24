@@ -190,4 +190,70 @@ describe('DiagnosticsModal', () => {
     await waitFor(() => expect(getByText('Newer scheduled failure')).toBeTruthy());
     expect(getByText('FAIL')).toBeTruthy();
   });
+
+  it('renders Cipher Health row only when cipher is configured', async () => {
+    (UkuleleApi.getDiagnostics as jest.Mock).mockResolvedValueOnce({
+      version: '2.30.9',
+      uptimeMs: 10000,
+      javaVersion: '25.0.5.1',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 50 },
+      jvm: { heapUsedMb: 100, heapMaxMb: 1024 },
+      cache: { enabled: false, usedMb: 0, maxMb: 0, entryCount: 0 },
+      cipher: {
+        configured: false,
+        endpoint: null,
+        ok: null,
+        latencyMs: null,
+        error: null,
+      },
+    });
+
+    const { queryByTestId, rerender } = render(<DiagnosticsModal visible={true} onClose={jest.fn()} />);
+    await waitFor(() => expect(UkuleleApi.getDiagnostics).toHaveBeenCalledTimes(1));
+    expect(queryByTestId('cipher-health-row')).toBeNull();
+
+    (UkuleleApi.getDiagnostics as jest.Mock).mockResolvedValueOnce({
+      version: '2.30.9',
+      uptimeMs: 10000,
+      javaVersion: '25.0.5.1',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 50 },
+      jvm: { heapUsedMb: 100, heapMaxMb: 1024 },
+      cache: { enabled: false, usedMb: 0, maxMb: 0, entryCount: 0 },
+      cipher: {
+        configured: true,
+        endpoint: 'https://cipher.example.com:8001',
+        ok: true,
+        latencyMs: 38,
+        error: null,
+      },
+    });
+
+    rerender(<DiagnosticsModal visible={false} onClose={jest.fn()} />);
+    rerender(<DiagnosticsModal visible={true} onClose={jest.fn()} />);
+
+    await waitFor(() => expect(queryByTestId('cipher-health-row')).toBeTruthy());
+    expect(queryByTestId('cipher-health-row')).toBeTruthy();
+
+    (UkuleleApi.getDiagnostics as jest.Mock).mockResolvedValueOnce({
+      version: '2.30.9',
+      uptimeMs: 10000,
+      javaVersion: '25.0.5.1',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 50 },
+      jvm: { heapUsedMb: 100, heapMaxMb: 1024 },
+      cache: { enabled: false, usedMb: 0, maxMb: 0, entryCount: 0 },
+      cipher: {
+        configured: true,
+        endpoint: 'https://cipher.example.com:8001',
+        ok: false,
+        latencyMs: 5000,
+        error: 'Connection refused',
+      },
+    });
+
+    rerender(<DiagnosticsModal visible={false} onClose={jest.fn()} />);
+    const refreshed = render(<DiagnosticsModal visible={true} onClose={jest.fn()} />);
+    await waitFor(() => expect(refreshed.getByText('Connection refused')).toBeTruthy());
+    expect(refreshed.getByText('FAIL')).toBeTruthy();
+    expect(refreshed.getByText('https://cipher.example.com:8001')).toBeTruthy();
+  });
 });

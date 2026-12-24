@@ -43,7 +43,8 @@ describe('QueueList', () => {
   });
 
   it('calls onAddTrack when submitting new track URL', async () => {
-    const { getByPlaceholderText } = render(<QueueList {...mockProps} />);
+    const onAddTrack = jest.fn().mockResolvedValue(undefined);
+    const { getByPlaceholderText } = render(<QueueList {...mockProps} onAddTrack={onAddTrack} />);
 
     const input = getByPlaceholderText('Paste URL, file, or folder path...');
     fireEvent.changeText(input, 'https://youtube.com/watch?v=123');
@@ -51,7 +52,21 @@ describe('QueueList', () => {
       fireEvent(input, 'submitEditing');
     });
 
-    expect(mockProps.onAddTrack).toHaveBeenCalledWith('https://youtube.com/watch?v=123');
+    expect(onAddTrack).toHaveBeenCalledWith('https://youtube.com/watch?v=123');
+  });
+
+  it('calls onAddTrack with playNext=true when pressing Play Next button', async () => {
+    const onAddTrack = jest.fn().mockResolvedValue(true);
+    const { getByPlaceholderText, getByLabelText } = render(<QueueList {...mockProps} onAddTrack={onAddTrack} />);
+
+    const input = getByPlaceholderText('Paste URL, file, or folder path...');
+    fireEvent.changeText(input, 'https://youtube.com/watch?v=next');
+    await act(async () => {
+      fireEvent.press(getByLabelText('Play next'));
+    });
+
+    expect(onAddTrack).toHaveBeenCalledWith('https://youtube.com/watch?v=next', true);
+    expect(input.props.value).toBe('');
   });
 
   it('renders per-track RAM/DISK cache badges and header RAM summary with Clear LRU action', async () => {

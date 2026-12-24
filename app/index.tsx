@@ -6,7 +6,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AudioPlayer } from '@/components/AudioPlayer';
 import { DiagnosticsModal } from '@/components/DiagnosticsModal';
+import { ErrorBanner, ErrorBannerData } from '@/components/ErrorBanner';
 import { QueueList, Track } from '@/components/QueueList';
+import { CurrentPresetCapture, ScenePresetsModal } from '@/components/ScenePresetsModal';
+import { SearchModal } from '@/components/SearchModal';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { TokenModal } from '@/components/TokenModal';
@@ -14,10 +17,12 @@ import { VoiceChannelSelector } from '@/components/VoiceChannelSelector';
 import {
   CacheStatsDto,
   clearApiToken,
+  DiagnosticsDto,
   getApiBaseUrl,
   getApiToken,
   hasStaticApiToken,
-  PlaybackCanaryDto,
+  PlayerEventDto,
+  ScenePresetDto,
   setApiToken,
   TrackCacheState,
   UkuleleApi,
@@ -25,6 +30,7 @@ import {
   VoiceChannelDto,
 } from '@/constants/ukulele-api';
 import { useThemeColor } from '@/hooks/use-theme-color';
+import { useWebShortcuts } from '@/hooks/use-web-shortcuts';
 import WebSocketService from '@/services/WebSocketService';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -64,6 +70,7 @@ export default function AudioControllerScreen() {
   const [volume, setVolume] = useState(0.5);
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentTrack, setCurrentTrack] = useState<string | null>(null);
+  const [currentTrackUri, setCurrentTrackUri] = useState<string | null>(null);
   const [currentTrackCacheState, setCurrentTrackCacheState] = useState<TrackCacheState>(null);
   const [cacheStats, setCacheStats] = useState<CacheStatsDto | null>(null);
   const [serverStats, setServerStats] = useState({ minVolume: 0, maxVolume: 80, isReplayGain: false, replayGainDb: null as number | null, isReplayGainEnabled: false, queueSize: 0 });
@@ -75,7 +82,17 @@ export default function AudioControllerScreen() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [unauthorizedAttempts, setUnauthorizedAttempts] = useState(0);
   const [diagnosticsVisible, setDiagnosticsVisible] = useState(false);
-  const [lastCanary, setLastCanary] = useState<PlaybackCanaryDto | null>(null);
+  const [searchVisible, setSearchVisible] = useState(false);
+  const [presetsVisible, setPresetsVisible] = useState(false);
+  const [activePresetId, setActivePresetId] = useState<number | null>(null);
+  const [lastDiagnostics, setLastDiagnostics] = useState<DiagnosticsDto | null>(null);
+  const [bannerError, setBannerError] = useState<ErrorBannerData | null>(null);
+  const lastSeenErrorIdRef = useRef<string | null>(null);
+  const [historySize, setHistorySize] = useState(0);
+  const [isDucked, setIsDucked] = useState(false);
+  const lastDuckUpdate = useRef<number>(0);
+  const [isFadeSkipping, setIsFadeSkipping] = useState(false);
+  const fadeSkipInFlightRef = useRef<boolean>(false);
   const [authRequired, setAuthRequired] = useState<boolean>(() => !getApiToken());
   const [tokenModalVisible, setTokenModalVisible] = useState<boolean>(() => !getApiToken());
   const [tokenError, setTokenError] = useState<string | null>(null);
@@ -103,8 +120,9 @@ export default function AudioControllerScreen() {
   const configPromiseRef = useRef<Promise<{ useWebsockets: boolean; pollIntervalFast: number; pollIntervalSlow: number }> | null>(null);
   const backgroundedAtRef = useRef<number | null>(null);
 
-  // Ref to hold the latest player status update handler to avoid stale closures
+  // Ref to hold the latest player status & event handlers to avoid stale closures
   const statusUpdateRef = useRef<(status: any) => void>(() => {});
+  const playerEventRef = useRef<(event: PlayerEventDto) => void>(() => {});
 
   // Fade state
   const [autoFadeIn, setAutoFadeIn] = useState(false);
@@ -216,11 +234,41 @@ export default function AudioControllerScreen() {
     } catch (e) { console.error("Failed to fetch channels", e); }
   };
 
+  const dismissErrorBanner = useCallback(() => {
+    setBannerError(null);
+  }, []);
+
+  const showErrorBanner = useCallback((title: string, message: string, dedupeId?: string) => {
+    if (dedupeId) {
+      if (lastSeenErrorIdRef.current === dedupeId) {
+        return;
+      }
+      lastSeenErrorIdRef.current = dedupeId;
+    }
+    const id = dedupeId || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    if (!isMountedRef.current) return;
+    setBannerError({ id, title, message });
+    scheduleTimeout(() => {
+      setBannerError(prev => (prev?.id === id ? null : prev));
+    }, 7000);
+  }, []);
+
+  const handlePlayerEvent = (event: PlayerEventDto) => {
+    if (!event || typeof event !== 'object') return;
+    if (event.type !== 'ERROR') return;
+    const title = event.source ? `Playback Error · ${event.source}` : 'Playback Error';
+    showErrorBanner(title, event.message || 'Unknown playback error', event.id);
+  };
+
+  const handleDiagnosticsUpdated = useCallback((diag: DiagnosticsDto) => {
+    setLastDiagnostics(diag);
+  }, []);
+
   const fetchDiagnosticsSummary = useCallback(async () => {
     try {
       const diag = await UkuleleApi.getDiagnostics();
       if (isMountedRef.current) {
-        setLastCanary(diag.lastCanary ?? null);
+        setLastDiagnostics(diag);
       }
     } catch {
       // Non-blocking background check for header warning badge
@@ -416,7 +464,23 @@ export default function AudioControllerScreen() {
         setIsFadedOut(status.isFadedOut);
       }
     }
+    // eslint-disable-next-line react-hooks/purity
+    if (Date.now() - lastDuckUpdate.current > 1500 && status.isDucked !== undefined) {
+      setIsDucked(status.isDucked);
+    }
+    if (status.historySize !== undefined) {
+      setHistorySize(status.historySize);
+    } else if (status.canGoPrevious !== undefined) {
+      setHistorySize(status.canGoPrevious ? 1 : 0);
+    }
+    if (status.lastError && status.lastError.id) {
+      handlePlayerEvent(status.lastError);
+    }
+    if (status.activePresetId !== undefined) {
+      setActivePresetId(status.activePresetId ?? null);
+    }
     setCurrentTrack(status.currentTrack?.title || null);
+    setCurrentTrackUri(status.currentTrack?.uri || null);
     setCurrentTrackCacheState(status.currentTrack?.cacheState ?? null);
     setCacheStats(nextCacheStats);
     if (status.minVolume !== undefined) {
@@ -462,6 +526,7 @@ export default function AudioControllerScreen() {
           id: `${t.uri}#${occ}`,
           title: t.title,
           artist: t.author,
+          uri: t.uri,
           cacheState: t.cacheState ?? null,
         };
       }));
@@ -472,6 +537,7 @@ export default function AudioControllerScreen() {
 
   useEffect(() => {
     statusUpdateRef.current = handlePlayerStatusUpdate;
+    playerEventRef.current = handlePlayerEvent;
   });
 
   // AppState Reconnection
@@ -510,7 +576,7 @@ export default function AudioControllerScreen() {
       void UkuleleApi.getDiagnostics()
         .then(diag => {
           if (isMountedRef.current) {
-            setLastCanary(diag.lastCanary ?? null);
+            setLastDiagnostics(diag);
           }
         })
         .catch(() => {});
@@ -615,6 +681,9 @@ export default function AudioControllerScreen() {
                 void fetchQueue(guildId);
                 WebSocketService.subscribe(`/topic/player/${guildId}`, (status: any) => {
                   statusUpdateRef.current(status);
+                });
+                WebSocketService.subscribe(`/topic/player/${guildId}/events`, (event: any) => {
+                  playerEventRef.current(event);
                 });
               }
             },
@@ -744,11 +813,22 @@ export default function AudioControllerScreen() {
       await fetchPlayerState();
     } catch (e: any) {
       console.error(e);
+      showErrorBanner('Skip Failed', e?.message || 'Failed to skip track');
     }
   };
 
-  const handlePrev = () => {
-    Alert.alert("Previous track not supported");
+  const handlePrev = async () => {
+    if (!guildId) return;
+    lastSeekTime.current = 0;
+    try {
+      await UkuleleApi.previous(guildId);
+      lastSeekTime.current = 0;
+      await fetchPlayerState();
+      await fetchQueue();
+    } catch (e: any) {
+      console.error(e);
+      showErrorBanner('Previous Track Failed', e?.message || 'Failed to go to previous track');
+    }
   };
 
   const handleVolumeChange = async (newVol: number) => {
@@ -801,12 +881,16 @@ export default function AudioControllerScreen() {
 
   const handleFadeOut = async () => {
     if (!guildId) return;
+    const prevFadedOut = isFadedOut;
     lastFadeUpdate.current = Date.now();
     setIsFadedOut(true);
     try {
       await UkuleleApi.fadeOut(guildId);
     } catch (e: any) {
       console.error(e);
+      lastFadeUpdate.current = 0;
+      setIsFadedOut(prevFadedOut);
+      showErrorBanner('Fade Out Failed', e?.message || 'Failed to fade out');
     }
   };
 
@@ -814,19 +898,62 @@ export default function AudioControllerScreen() {
     if (!guildId) return;
     lastFadeUpdate.current = Date.now();
     if (isFadedOut) {
+      const prevFadedOut = isFadedOut;
       setIsFadedOut(false);
       try {
         await UkuleleApi.fadeIn(guildId);
       } catch (e: any) {
         console.error(e);
+        lastFadeUpdate.current = 0;
+        setIsFadedOut(prevFadedOut);
+        showErrorBanner('Fade In Failed', e?.message || 'Failed to fade in');
       }
     } else {
-      const nextFade = !autoFadeIn;
+      const prevAutoFade = autoFadeIn;
+      const nextFade = !prevAutoFade;
       setAutoFadeIn(nextFade);
       try {
         await UkuleleApi.setFade(guildId, nextFade);
       } catch (e: any) {
         console.error(e);
+        lastFadeUpdate.current = 0;
+        setAutoFadeIn(prevAutoFade);
+        showErrorBanner('Fade Toggle Failed', e?.message || 'Failed to update fade setting');
+      }
+    }
+  };
+
+  const handleToggleDuck = async () => {
+    if (!guildId) return;
+    const prevDucked = isDucked;
+    const nextDucked = !prevDucked;
+    lastDuckUpdate.current = Date.now();
+    setIsDucked(nextDucked);
+    try {
+      await UkuleleApi.setDuck(guildId, nextDucked);
+    } catch (e: any) {
+      console.error(e);
+      lastDuckUpdate.current = 0;
+      setIsDucked(prevDucked);
+      showErrorBanner('Duck Failed', e?.message || 'Failed to toggle duck');
+    }
+  };
+
+  const handleFadeSkip = async () => {
+    if (!guildId || fadeSkipInFlightRef.current) return;
+    fadeSkipInFlightRef.current = true;
+    setIsFadeSkipping(true);
+    try {
+      await UkuleleApi.skip(guildId, undefined, true);
+      await fetchPlayerState();
+      await fetchQueue();
+    } catch (e: any) {
+      console.error(e);
+      showErrorBanner('Fade & Skip Failed', e?.message || 'Failed to fade and skip track');
+    } finally {
+      fadeSkipInFlightRef.current = false;
+      if (isMountedRef.current) {
+        setIsFadeSkipping(false);
       }
     }
   };
@@ -924,26 +1051,35 @@ export default function AudioControllerScreen() {
       await fetchPlayerState();
     } catch (e: any) {
       console.error(e);
+      showErrorBanner('Shuffle Failed', e?.message || 'Failed to shuffle queue');
     }
   };
 
   const toggleRepeat = async () => {
     if (!guildId) return;
+    const prevRepeat = repeat;
+    const nextRepeat = !prevRepeat;
+    setRepeat(nextRepeat);
     try {
-      await UkuleleApi.setRepeat(guildId, !repeat);
-      setRepeat(!repeat);
+      await UkuleleApi.setRepeat(guildId, nextRepeat);
     } catch (e: any) {
       console.error(e);
+      setRepeat(prevRepeat);
+      showErrorBanner('Repeat Toggle Failed', e?.message || 'Failed to update repeat mode');
     }
   };
 
   const toggleLoop = async () => {
     if (!guildId) return;
+    const prevLoop = loop;
+    const nextLoop = !prevLoop;
+    setLoop(nextLoop);
     try {
-      await UkuleleApi.setLoop(guildId, !loop);
-      setLoop(!loop);
+      await UkuleleApi.setLoop(guildId, nextLoop);
     } catch (e: any) {
       console.error(e);
+      setLoop(prevLoop);
+      showErrorBanner('Loop Toggle Failed', e?.message || 'Failed to update loop mode');
     }
   };
 
@@ -992,14 +1128,18 @@ export default function AudioControllerScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchQueue]);
 
-  const handleAddTrack = useCallback(async (url: string): Promise<boolean> => {
+  const handleAddTrack = useCallback(async (url: string, playNext?: boolean): Promise<boolean> => {
     const gid = guildIdRef.current;
     if (!gid) return false;
     const guard = await confirmVoiceTargetIfDisconnected();
     if (!guard.proceed) return false;
     const targetChannel = selectedChannelIdRef.current || undefined;
+    const invokePlay = (allowEmpty: boolean) =>
+      playNext
+        ? UkuleleApi.play(gid, url, targetChannel, autoFadeInRef.current, allowEmpty, true)
+        : UkuleleApi.play(gid, url, targetChannel, autoFadeInRef.current, allowEmpty);
     try {
-      await UkuleleApi.play(gid, url, targetChannel, autoFadeInRef.current, guard.allowEmptyChannel);
+      await invokePlay(guard.allowEmptyChannel);
     } catch (e: any) {
       if (isEmptyChannelConflict(e)) {
         const confirmed = await confirmAsync(
@@ -1008,7 +1148,7 @@ export default function AudioControllerScreen() {
           'Join & Play'
         );
         if (!confirmed) return false;
-        await UkuleleApi.play(gid, url, targetChannel, autoFadeInRef.current, true);
+        await invokePlay(true);
       } else {
         throw e;
       }
@@ -1030,10 +1170,113 @@ export default function AudioControllerScreen() {
     }
   }, []);
 
+  const handleOpenSearch = useCallback(() => setSearchVisible(true), []);
+  const handleCloseSearch = useCallback(() => setSearchVisible(false), []);
+  const handleClosePresets = useCallback(() => setPresetsVisible(false), []);
+
+  const handleBannerError = useCallback((title: string, message: string) => {
+    showErrorBanner(title, message);
+  }, [showErrorBanner]);
+
+  const currentCaptureRef = useRef<CurrentPresetCapture>({
+    tracks: '',
+    volume: 500,
+    repeatTrack: false,
+    queueLooping: true,
+    trackFade: false,
+    isDucked: false,
+  });
+  useEffect(() => {
+    const parts = [currentTrackUri, ...queue.map(t => t.uri)].filter((v): v is string => Boolean(v));
+    currentCaptureRef.current = {
+      tracks: parts.join('|'),
+      volume: Math.round(volume * 1000),
+      repeatTrack: repeat,
+      queueLooping: loop,
+      trackFade: autoFadeIn,
+      isDucked,
+    };
+  });
+
+  const handleGetCurrentCapture = useCallback((): CurrentPresetCapture => currentCaptureRef.current, []);
+
+  const handleActivatePreset = useCallback(async (preset: ScenePresetDto, fade: boolean) => {
+    const gid = guildIdRef.current;
+    if (!gid) return;
+    const guard = await confirmVoiceTargetIfDisconnected();
+    if (!guard.proceed) return;
+    const targetChannel = connectedChannelIdRef.current ? undefined : (selectedChannelIdRef.current || undefined);
+    const invokeActivate = (allowEmptyChannel: boolean) =>
+      UkuleleApi.activatePreset(gid, preset.id, {
+        channelId: targetChannel,
+        fade,
+        allowEmptyChannel,
+      });
+    try {
+      await invokeActivate(guard.allowEmptyChannel);
+    } catch (e: any) {
+      if (isEmptyChannelConflict(e)) {
+        const confirmed = await confirmAsync(
+          'Channel is Empty',
+          'No human listeners are in this voice channel. Join anyway?',
+          'Join & Play'
+        );
+        if (!confirmed) return;
+        await invokeActivate(true);
+      } else {
+        throw e;
+      }
+    }
+    lastSeekTime.current = 0;
+    lastDuckUpdate.current = 0;
+    lastFadeUpdate.current = 0;
+    setActivePresetId(preset.id);
+    setPresetsVisible(false);
+    await fetchPlayerState(gid);
+    await fetchQueue(gid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchQueue]);
+
+  useWebShortcuts({
+    enabled:
+      !authRequired &&
+      !tokenModalVisible &&
+      !diagnosticsVisible &&
+      !searchVisible &&
+      !presetsVisible &&
+      Boolean(guildId),
+    onPlayPause: () => {
+      void handlePlayPause();
+    },
+    onSeekBy: (deltaMs) => {
+      if (duration <= 0) return;
+      const nextPos = Math.max(0, Math.min(duration, position + deltaMs));
+      void handleSeek(nextPos);
+    },
+    onVolumeBy: (delta) => {
+      void handleVolumeChange(volume + delta);
+    },
+    onToggleDuck: () => {
+      void handleToggleDuck();
+    },
+    onNext: () => {
+      void handleNext();
+    },
+    onPrev: () => {
+      void handlePrev();
+    },
+  });
+
+
+  const hasPrev = historySize > 0 || (currentTrack != null && position > 3000);
+  const hasDiagnosticsWarning =
+    lastDiagnostics?.lastCanary?.ok === false ||
+    (Boolean(lastDiagnostics?.cipher?.configured) && lastDiagnostics?.cipher?.ok === false);
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <ThemedView style={styles.container}>
+        <ErrorBanner error={bannerError} onDismiss={dismissErrorBanner} />
         <View style={styles.headerContainer}>
           <ThemedText type="title" style={styles.pageTitle}>Ukulele</ThemedText>
           <TouchableOpacity onPress={() => {
@@ -1047,13 +1290,21 @@ export default function AudioControllerScreen() {
             ]} />
           </TouchableOpacity>
           <TouchableOpacity
+            onPress={() => setPresetsVisible(true)}
+            accessibilityLabel="Scene presets"
+            testID="presets-button"
+            style={styles.diagnosticsButton}
+          >
+            <Ionicons name="albums-outline" size={20} color={headerIconColor} />
+          </TouchableOpacity>
+          <TouchableOpacity
             onPress={() => setDiagnosticsVisible(true)}
             accessibilityLabel="Diagnostics"
             testID="diagnostics-button"
             style={styles.diagnosticsButton}
           >
             <Ionicons name="pulse-outline" size={20} color={headerIconColor} />
-            {lastCanary?.ok === false && (
+            {hasDiagnosticsWarning && (
               <View style={styles.warningBadge} testID="diagnostics-warning-badge" />
             )}
           </TouchableOpacity>
@@ -1126,6 +1377,12 @@ export default function AudioControllerScreen() {
           isReplayGainEnabled={serverStats.isReplayGainEnabled}
           cacheState={currentTrackCacheState}
           hasNext={serverStats.queueSize > 0 || repeat || loop}
+          hasPrev={hasPrev}
+          isDucked={isDucked}
+          isFadedOut={isFadedOut}
+          isFadeSkipping={isFadeSkipping}
+          onToggleDuck={handleToggleDuck}
+          onFadeSkip={handleFadeSkip}
           onFadeIn={handleFadeIn}
           onFadeOut={handleFadeOut}
           onStop={handleStop}
@@ -1144,8 +1401,26 @@ export default function AudioControllerScreen() {
           onReorder={handleReorder}
           onLoadDefault={handleLoadDefault}
           onAddTrack={handleAddTrack}
+          onOpenSearch={handleOpenSearch}
           cacheStats={cacheStats}
           onClearCache={handleClearCache}
+        />
+
+        <SearchModal
+          visible={searchVisible}
+          onClose={handleCloseSearch}
+          onQueueItem={handleAddTrack}
+          onError={handleBannerError}
+        />
+
+        <ScenePresetsModal
+          visible={presetsVisible}
+          guildId={guildId}
+          activePresetId={activePresetId}
+          onClose={handleClosePresets}
+          onActivatePreset={handleActivatePreset}
+          onGetCurrentCapture={handleGetCurrentCapture}
+          onError={handleBannerError}
         />
 
         <DiagnosticsModal
@@ -1154,7 +1429,7 @@ export default function AudioControllerScreen() {
             setDiagnosticsVisible(false);
             void fetchDiagnosticsSummary();
           }}
-          onDiagnosticsUpdated={(d) => setLastCanary(d.lastCanary ?? null)}
+          onDiagnosticsUpdated={handleDiagnosticsUpdated}
         />
 
         <TokenModal

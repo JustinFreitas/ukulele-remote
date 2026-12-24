@@ -379,12 +379,148 @@ describe('UkuleleApi Methods', () => {
       })
     );
 
+    await UkuleleApi.play('g1', 'https://youtu.be/2', 'c1', false, true, true);
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/player/g1/play`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ url: 'https://youtu.be/2', channelId: 'c1', fadeIn: false, allowEmptyChannel: true, playNext: true }),
+      })
+    );
+
     await UkuleleApi.resume('g1', 'c1', false);
     expect(global.fetch).toHaveBeenCalledWith(
       `${API_BASE_URL}/player/g1/resume`,
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({ channelId: 'c1', allowEmptyChannel: false }),
+      })
+    );
+  });
+
+  it('previous sends POST request with optional force flag', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({ ok: true });
+
+    await UkuleleApi.previous('123');
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/previous`,
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect((global.fetch as jest.Mock).mock.calls[0][1].body).toBeUndefined();
+
+    await UkuleleApi.previous('123', true);
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/previous`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ force: true }),
+      })
+    );
+  });
+
+  it('skip sends fade flag when requested and omits body when empty', async () => {
+    (global.fetch as jest.Mock).mockResolvedValue({ ok: true });
+
+    await UkuleleApi.skip('123');
+    expect((global.fetch as jest.Mock).mock.calls[0][1].body).toBeUndefined();
+
+    await UkuleleApi.skip('123', undefined, true);
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/skip`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ fade: true }),
+      })
+    );
+
+    await UkuleleApi.skip('123', 1, true);
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/skip`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ index: 1, fade: true }),
+      })
+    );
+  });
+
+  it('setDuck sends POST request with duck boolean', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true });
+    await UkuleleApi.setDuck('123', true);
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/player/123/duck`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ duck: true }),
+      })
+    );
+  });
+
+  it('searchLibrary and searchRemote encode query params properly', async () => {
+    const libResp = { items: [], total: 0, offset: 10, limit: 25, hasMore: false, indexedCount: 50 };
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => libResp,
+    });
+    expect(await UkuleleApi.searchLibrary('tavern & inn', 10, 25)).toEqual(libResp);
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/library/search?q=tavern+%26+inn&offset=10&limit=25`,
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+
+    const ytResp = [{ title: 'Song', author: 'Artist', uri: 'https://youtu.be/x', duration: 1000 }];
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ytResp,
+    });
+    expect(await UkuleleApi.searchRemote('boss theme', 3)).toEqual(ytResp);
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/search?q=boss+theme&limit=3`,
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+  });
+
+  it('manages scene presets CRUD and activate endpoints', async () => {
+    const preset = {
+      id: 7,
+      guildId: '123',
+      name: 'Tavern',
+      tracks: 'local:a|local:b',
+      volume: 450,
+      repeatTrack: false,
+      queueLooping: true,
+      trackFade: true,
+      isDucked: false,
+      updatedAt: 1700000000000,
+    };
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => [preset] });
+    expect(await UkuleleApi.getPresets('123')).toEqual([preset]);
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true, json: async () => preset });
+    const saved = await UkuleleApi.savePreset('123', { name: 'Tavern', tracks: 'local:a|local:b', volume: 450 });
+    expect(saved).toEqual(preset);
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/presets`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ name: 'Tavern', tracks: 'local:a|local:b', volume: 450 }),
+      })
+    );
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true });
+    await UkuleleApi.deletePreset('123', 7);
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/presets/7`,
+      expect.objectContaining({ method: 'DELETE' })
+    );
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true });
+    await UkuleleApi.activatePreset('123', 7, { channelId: 'c1', fade: false, allowEmptyChannel: true });
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/presets/7/activate`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ channelId: 'c1', fade: false, allowEmptyChannel: true }),
       })
     );
   });

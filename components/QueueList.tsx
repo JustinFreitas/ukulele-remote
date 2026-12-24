@@ -10,6 +10,7 @@ export type Track = {
     id: string;
     title: string;
     artist?: string;
+    uri?: string;
     cacheState?: TrackCacheState;
 };
 
@@ -19,7 +20,8 @@ type Props = {
     onPlay: (id: string, index: number) => void;
     onReorder?: (fromIndex: number, toIndex: number) => void;
     onLoadDefault: () => void;
-    onAddTrack?: (url: string) => Promise<boolean | void>;
+    onAddTrack?: (url: string, playNext?: boolean) => Promise<boolean | void>;
+    onOpenSearch?: () => void;
     cacheStats?: CacheStatsDto | null;
     onClearCache?: () => Promise<void> | void;
 };
@@ -45,29 +47,33 @@ export const QueueList = React.memo(function QueueList({
     onReorder,
     onLoadDefault,
     onAddTrack,
+    onOpenSearch,
     cacheStats,
     onClearCache,
 }: Props) {
     const [addUrl, setAddUrl] = useState('');
-    const [isAdding, setIsAdding] = useState(false);
+    const [addingMode, setAddingMode] = useState<'append' | 'next' | null>(null);
+    const isAdding = addingMode !== null;
 
     const inputBg = useThemeColor({ light: '#f0f0f0', dark: '#2c2c2e' }, 'background');
     const inputText = useThemeColor({ light: '#000', dark: '#fff' }, 'text');
     const borderThemeColor = useThemeColor({ light: '#ccc', dark: '#3e3e42' }, 'icon');
     const reorderIconColor = useThemeColor({}, 'icon');
 
-    const handleAdd = async () => {
+    const handleAdd = async (playNext?: boolean) => {
         if (!addUrl.trim() || !onAddTrack) return;
-        setIsAdding(true);
+        setAddingMode(playNext ? 'next' : 'append');
         try {
-            const result = await onAddTrack(addUrl.trim());
+            const result = playNext
+                ? await onAddTrack(addUrl.trim(), true)
+                : await onAddTrack(addUrl.trim());
             if (result !== false) {
                 setAddUrl('');
             }
         } catch (e: any) {
             Alert.alert("Failed to queue", e.message);
         } finally {
-            setIsAdding(false);
+            setAddingMode(null);
         }
     };
 
@@ -118,22 +124,47 @@ export const QueueList = React.memo(function QueueList({
             </View>
 
             <View style={styles.addTrackContainer}>
+                {onOpenSearch && (
+                    <TouchableOpacity
+                        style={styles.searchBtn}
+                        onPress={onOpenSearch}
+                        accessibilityLabel="Search library and YouTube"
+                        testID="open-search-button"
+                    >
+                        <Ionicons name="search-outline" size={18} color="white" />
+                    </TouchableOpacity>
+                )}
                 <TextInput
                     style={[styles.input, { backgroundColor: inputBg, color: inputText }]}
                     placeholder="Paste URL, file, or folder path..."
                     placeholderTextColor="#888"
                     value={addUrl}
                     onChangeText={setAddUrl}
-                    onSubmitEditing={handleAdd}
+                    onSubmitEditing={() => handleAdd()}
                     returnKeyType="search"
                     editable={!isAdding}
                 />
                 <TouchableOpacity
-                    style={[styles.addBtn, (!addUrl.trim() || isAdding) && { opacity: 0.5 }]}
-                    onPress={handleAdd}
+                    style={[styles.playNextBtn, (!addUrl.trim() || isAdding) && { opacity: 0.5 }]}
+                    onPress={() => handleAdd(true)}
                     disabled={!addUrl.trim() || isAdding}
+                    accessibilityLabel="Play next"
+                    testID="play-next-button"
                 >
-                    {isAdding ? (
+                    {addingMode === 'next' ? (
+                        <ActivityIndicator color="white" size="small" />
+                    ) : (
+                        <Ionicons name="play-skip-forward-outline" size={18} color="white" />
+                    )}
+                </TouchableOpacity>
+                <TouchableOpacity
+                    style={[styles.addBtn, (!addUrl.trim() || isAdding) && { opacity: 0.5 }]}
+                    onPress={() => handleAdd()}
+                    disabled={!addUrl.trim() || isAdding}
+                    accessibilityLabel="Add to queue"
+                    testID="add-track-button"
+                >
+                    {addingMode === 'append' ? (
                         <ActivityIndicator color="white" size="small" />
                     ) : (
                         <Ionicons name="add" size={20} color="white" />
@@ -252,19 +283,34 @@ const styles = StyleSheet.create({
     addTrackContainer: {
         flexDirection: 'row',
         marginBottom: 15,
-        gap: 10,
+        gap: 6,
+    },
+    searchBtn: {
+        backgroundColor: '#455A64',
+        width: 36,
+        borderRadius: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     input: {
         flex: 1,
+        minWidth: 0,
         backgroundColor: '#f0f0f0',
         borderRadius: 8,
-        paddingHorizontal: 15,
+        paddingHorizontal: 10,
         paddingVertical: 8,
         color: '#000',
     },
+    playNextBtn: {
+        backgroundColor: '#0a7ea4',
+        width: 36,
+        borderRadius: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
     addBtn: {
         backgroundColor: '#2196F3',
-        width: 40,
+        width: 36,
         borderRadius: 8,
         alignItems: 'center',
         justifyContent: 'center',

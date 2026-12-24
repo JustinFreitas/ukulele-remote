@@ -46,9 +46,11 @@ jest.mock('@/constants/ukulele-api', () => {
     getQueue: jest.fn(),
     getSecurityStats: jest.fn(),
     play: jest.fn(),
+    previous: jest.fn(),
     pause: jest.fn(),
     resume: jest.fn(),
     skip: jest.fn(),
+    setDuck: jest.fn(),
     setVolume: jest.fn(),
     stop: jest.fn(),
     shuffle: jest.fn(),
@@ -64,6 +66,12 @@ jest.mock('@/constants/ukulele-api', () => {
     resetSecurityStats: jest.fn(),
     getDiagnostics: jest.fn(),
     runPlaybackCanary: jest.fn(),
+    searchLibrary: jest.fn(),
+    searchRemote: jest.fn(),
+    getPresets: jest.fn(),
+    savePreset: jest.fn(),
+    deletePreset: jest.fn(),
+    activatePreset: jest.fn(),
   },
   };
 });
@@ -145,7 +153,21 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
       lastCanary: null,
     });
     (UkuleleApi.play as jest.Mock).mockResolvedValue(undefined);
+    (UkuleleApi.previous as jest.Mock).mockResolvedValue(undefined);
+    (UkuleleApi.setDuck as jest.Mock).mockResolvedValue(undefined);
+    (UkuleleApi.skip as jest.Mock).mockResolvedValue(undefined);
     (UkuleleApi.resume as jest.Mock).mockResolvedValue(undefined);
+    (UkuleleApi.searchLibrary as jest.Mock).mockResolvedValue({
+      items: [],
+      total: 0,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      indexedCount: 0,
+    });
+    (UkuleleApi.searchRemote as jest.Mock).mockResolvedValue([]);
+    (UkuleleApi.getPresets as jest.Mock).mockResolvedValue([]);
+    (UkuleleApi.activatePreset as jest.Mock).mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -394,6 +416,315 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
     expect(setApiToken).toHaveBeenCalledWith('rotated-token');
     expect(WebSocketService.disconnect).toHaveBeenCalled();
     expect(WebSocketService.connect).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it('subscribes to /events on connect and re-subscribes after tokenEpoch rotation, shows/auto-dismisses error banner, and ignores unknown event types', async () => {
+    const callbacksByTopic: Record<string, (data: any) => void> = {};
+    let wsOnConnect: (() => void) | undefined;
+    (WebSocketService.connect as jest.Mock).mockImplementation((_url, onConnect) => {
+      wsOnConnect = onConnect;
+    });
+    (WebSocketService.subscribe as jest.Mock).mockImplementation((topic: string, cb: (data: any) => void) => {
+      callbacksByTopic[topic] = cb;
+    });
+
+    const { getByTestId, queryByTestId, getByText, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    await act(async () => {
+      wsOnConnect?.();
+    });
+    expect(WebSocketService.subscribe).toHaveBeenCalledWith('/topic/player/guild-1', expect.any(Function));
+    expect(WebSocketService.subscribe).toHaveBeenCalledWith('/topic/player/guild-1/events', expect.any(Function));
+
+    // Ignore unknown event types
+    await act(async () => {
+      callbacksByTopic['/topic/player/guild-1/events']({
+        id: 'evt-info',
+        type: 'INFO',
+        code: 'NOTICE',
+        source: 'Track',
+        message: 'Should be ignored',
+        timestampMs: Date.now(),
+      });
+    });
+    expect(queryByTestId('error-banner')).toBeNull();
+
+    // Show ERROR event in non-blocking banner
+    await act(async () => {
+      callbacksByTopic['/topic/player/guild-1/events']({
+        id: 'evt-err-1',
+        type: 'ERROR',
+        code: 'LOAD_FAILED',
+        source: 'https://youtu.be/bad',
+        message: 'Video unavailable',
+        timestampMs: Date.now(),
+      });
+    });
+    expect(getByTestId('error-banner')).toBeTruthy();
+    expect(getByText('Video unavailable')).toBeTruthy();
+
+    // Auto-dismiss after 7s
+    await act(async () => {
+      jest.advanceTimersByTime(7000);
+    });
+    expect(queryByTestId('error-banner')).toBeNull();
+
+    // Token rotation reconnects and re-subscribes to /events
+    (WebSocketService.subscribe as jest.Mock).mockClear();
+    fireEvent.press(getByTestId('token-settings-button'));
+    fireEvent.changeText(getByTestId('token-input'), 'rotated-token-2');
+    fireEvent.press(getByTestId('token-save-button'));
+    await flushMicrotasks();
+
+    await act(async () => {
+      wsOnConnect?.();
+    });
+    expect(WebSocketService.subscribe).toHaveBeenCalledWith('/topic/player/guild-1/events', expect.any(Function));
+    unmount();
+  });
+
+  it('dedupes polling status.lastError via lastSeenErrorIdRef and surfaces swallowed errors with rollback', async () => {
+    (UkuleleApi.getConfig as jest.Mock).mockResolvedValue({
+      useWebsockets: false,
+      pollIntervalFast: 2500,
+      pollIntervalSlow: 5000,
+    });
+    (UkuleleApi.getPlayer as jest.Mock).mockResolvedValue({
+      guildId: 'guild-1',
+      isPaused: false,
+      volume: 500,
+      repeatTrack: false,
+      queueLooping: false,
+      currentTrack: {
+        title: 'Battle Theme',
+        author: 'Composer',
+        uri: 'http://example.com/battle.mp3',
+        duration: 180000,
+        position: 5000,
+        isReplayGain: false,
+        replayGainDb: null,
+      },
+      remainingDuration: 175000,
+      minVolume: 0,
+      maxVolume: 800,
+      isReplayGainEnabled: true,
+      queueSize: 2,
+      channelId: 'chan-1',
+      trackFade: false,
+      isFadedOut: false,
+      isDucked: false,
+      historySize: 1,
+      lastError: {
+        id: 'poll-err-1',
+        type: 'ERROR',
+        code: 'TRACK_EXCEPTION',
+        source: 'Battle Theme',
+        message: 'Decoder error',
+        timestampMs: 1700000000000,
+      },
+    });
+
+    const { getByTestId, queryByTestId, getByText, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    expect(getByTestId('error-banner')).toBeTruthy();
+    expect(getByText('Decoder error')).toBeTruthy();
+
+    // Tap to dismiss
+    fireEvent.press(getByTestId('error-banner'));
+    expect(queryByTestId('error-banner')).toBeNull();
+
+    // Next poll returns the same error id -> must NOT reappear
+    await act(async () => {
+      jest.advanceTimersByTime(2500);
+    });
+    await flushMicrotasks();
+    expect(queryByTestId('error-banner')).toBeNull();
+
+    // setDuck failure reverts optimistic state and displays error banner
+    (UkuleleApi.setDuck as jest.Mock).mockRejectedValueOnce(new Error('Duck rejected'));
+    fireEvent.press(getByTestId('duck-button'));
+    await flushMicrotasks();
+    expect(getByTestId('duck-button').props.accessibilityState?.selected).toBe(false);
+    expect(getByText('Duck rejected')).toBeTruthy();
+    unmount();
+  });
+
+  it('handles previous track (with lastSeekTime reset), playNext, duck suppression, fade-skip in-flight guard, and cipher warning badge', async () => {
+    let statusCallback: ((status: any) => void) | undefined;
+    let wsOnConnect: (() => void) | undefined;
+    (WebSocketService.connect as jest.Mock).mockImplementation((_url, onConnect) => {
+      wsOnConnect = onConnect;
+    });
+    (WebSocketService.subscribe as jest.Mock).mockImplementation((topic: string, cb: (data: any) => void) => {
+      if (topic === '/topic/player/guild-1') {
+        statusCallback = cb;
+      }
+    });
+
+    (UkuleleApi.getPlayer as jest.Mock).mockResolvedValue({
+      guildId: 'guild-1',
+      isPaused: false,
+      volume: 500,
+      repeatTrack: false,
+      queueLooping: false,
+      currentTrack: {
+        title: 'Current Track',
+        author: 'Artist',
+        uri: 'http://example.com/current.mp3',
+        duration: 180000,
+        position: 45000,
+        isReplayGain: false,
+        replayGainDb: null,
+      },
+      remainingDuration: 135000,
+      minVolume: 0,
+      maxVolume: 800,
+      isReplayGainEnabled: true,
+      queueSize: 1,
+      channelId: 'chan-1',
+      trackFade: false,
+      isFadedOut: false,
+      isDucked: false,
+      historySize: 2,
+    });
+    (UkuleleApi.getDiagnostics as jest.Mock).mockResolvedValue({
+      version: '2.30.9',
+      uptimeMs: 1000,
+      javaVersion: '25.0.5.1',
+      jda: { shardsTotal: 1, shardsConnected: 1, averageGatewayPingMs: 50 },
+      jvm: { heapUsedMb: 100, heapMaxMb: 1024 },
+      cache: { enabled: false, usedMb: 0, maxMb: 0, entryCount: 0 },
+      lastCanary: null,
+      cipher: {
+        configured: true,
+        endpoint: 'https://cipher.example.com:8001',
+        ok: false,
+        latencyMs: 5000,
+        error: 'Timeout',
+      },
+    });
+
+    const { getByTestId, getByPlaceholderText, getByLabelText, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    await act(async () => {
+      wsOnConnect?.();
+    });
+    await flushMicrotasks();
+
+    // Header warning badge lights up for failed configured cipher
+    expect(getByTestId('diagnostics-warning-badge')).toBeTruthy();
+
+    // Play Next sends playNext=true as 6th arg
+    const input = getByPlaceholderText('Paste URL, file, or folder path...');
+    fireEvent.changeText(input, 'https://youtube.com/watch?v=next');
+    await act(async () => {
+      fireEvent.press(getByLabelText('Play next'));
+    });
+    await flushMicrotasks();
+    expect(UkuleleApi.play).toHaveBeenCalledWith('guild-1', 'https://youtube.com/watch?v=next', 'chan-1', false, true, true);
+
+    // Previous resets seek suppression and refetches player + queue
+    (UkuleleApi.getPlayer as jest.Mock).mockClear();
+    (UkuleleApi.getQueue as jest.Mock).mockClear();
+    fireEvent.press(getByTestId('prev-button'));
+    await flushMicrotasks();
+    expect(UkuleleApi.previous).toHaveBeenCalledWith('guild-1');
+    expect(UkuleleApi.getPlayer).toHaveBeenCalled();
+    expect(UkuleleApi.getQueue).toHaveBeenCalled();
+
+    // Duck toggle suppresses stale status.isDucked=false for 1.5s
+    fireEvent.press(getByTestId('duck-button'));
+    await flushMicrotasks();
+    expect(UkuleleApi.setDuck).toHaveBeenCalledWith('guild-1', true);
+    expect(getByTestId('duck-button').props.accessibilityState?.selected).toBe(true);
+
+    await act(async () => {
+      statusCallback?.({
+        guildId: 'guild-1',
+        isPaused: false,
+        volume: 500,
+        repeatTrack: false,
+        queueLooping: false,
+        currentTrack: {
+          title: 'Current Track',
+          author: 'Artist',
+          uri: 'http://example.com/current.mp3',
+          duration: 180000,
+          position: 46000,
+          isReplayGain: false,
+          replayGainDb: null,
+        },
+        remainingDuration: 134000,
+        minVolume: 0,
+        maxVolume: 800,
+        isReplayGainEnabled: true,
+        queueSize: 1,
+        channelId: 'chan-1',
+        trackFade: false,
+        isFadedOut: false,
+        isDucked: false,
+        historySize: 2,
+      });
+    });
+    expect(getByTestId('duck-button').props.accessibilityState?.selected).toBe(true);
+
+    // Fade & Skip sends fade=true and guards against double-click while in flight
+    let resolveSkip!: () => void;
+    (UkuleleApi.skip as jest.Mock).mockImplementationOnce(() => new Promise<void>(r => { resolveSkip = r; }));
+    fireEvent.press(getByTestId('fade-skip-button'));
+    fireEvent.press(getByTestId('fade-skip-button'));
+    expect(UkuleleApi.skip).toHaveBeenCalledTimes(1);
+    expect(UkuleleApi.skip).toHaveBeenCalledWith('guild-1', undefined, true);
+    await act(async () => {
+      resolveSkip();
+    });
+    await flushMicrotasks();
+    unmount();
+  });
+
+  it('opens SearchModal from QueueList and ScenePresetsModal from header to activate preset', async () => {
+    (UkuleleApi.getPresets as jest.Mock).mockResolvedValueOnce([
+      {
+        id: 42,
+        guildId: 'guild-1',
+        name: 'Campfire',
+        tracks: 'local:fire1',
+        volume: 350,
+        repeatTrack: false,
+        queueLooping: true,
+        trackFade: true,
+        isDucked: false,
+        updatedAt: 1700000000000,
+      },
+    ]);
+
+    const { getByTestId, getByText, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    // Open SearchModal via QueueList button
+    fireEvent.press(getByTestId('open-search-button'));
+    expect(getByTestId('search-tab-local')).toBeTruthy();
+    fireEvent.press(getByTestId('search-close-button'));
+
+    // Open ScenePresetsModal via header button and activate Campfire
+    fireEvent.press(getByTestId('presets-button'));
+    await flushMicrotasks();
+    expect(getByText('Campfire')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(getByTestId('preset-item-42'));
+    });
+    await flushMicrotasks();
+
+    expect(UkuleleApi.activatePreset).toHaveBeenCalledWith('guild-1', 42, {
+      channelId: undefined,
+      fade: true,
+      allowEmptyChannel: true,
+    });
     unmount();
   });
 });

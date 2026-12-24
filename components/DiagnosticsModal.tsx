@@ -173,7 +173,7 @@ export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, 
                                         {diagnostics.jvm.heapUsedMb.toFixed(1)} / {diagnostics.jvm.heapMaxMb.toFixed(0)} MB
                                     </ThemedText>
                                 </View>
-                                <View style={[styles.metricRow, { borderBottomWidth: 0 }]}>
+                                <View style={[styles.metricRow, !diagnostics.cipher?.configured && { borderBottomWidth: 0 }]}>
                                     <ThemedText style={styles.metricLabel}>Off-Heap Cache</ThemedText>
                                     <ThemedText type="defaultSemiBold">
                                         {diagnostics.cache.enabled
@@ -181,6 +181,49 @@ export const DiagnosticsModal = React.memo(function DiagnosticsModal({ visible, 
                                             : 'Disabled'}
                                     </ThemedText>
                                 </View>
+                                {diagnostics.cipher?.configured && (
+                                    <View style={[styles.metricRow, { borderBottomWidth: 0 }]} testID="cipher-health-row">
+                                        <ThemedText style={styles.metricLabel}>Cipher Health</ThemedText>
+                                        <View style={styles.cipherValue}>
+                                            <View style={styles.cipherStatusLine}>
+                                                <ThemedText
+                                                    style={[
+                                                        styles.badge,
+                                                        {
+                                                            backgroundColor:
+                                                                diagnostics.cipher.ok === true
+                                                                    ? '#2e7d32'
+                                                                    : diagnostics.cipher.ok === false
+                                                                        ? '#c62828'
+                                                                        : '#616161',
+                                                        },
+                                                    ]}
+                                                >
+                                                    {diagnostics.cipher.ok === true
+                                                        ? 'OK'
+                                                        : diagnostics.cipher.ok === false
+                                                            ? 'FAIL'
+                                                            : 'PENDING'}
+                                                </ThemedText>
+                                                {diagnostics.cipher.latencyMs != null && (
+                                                    <ThemedText style={styles.cipherDetail}>
+                                                        {diagnostics.cipher.latencyMs} ms
+                                                    </ThemedText>
+                                                )}
+                                            </View>
+                                            {diagnostics.cipher.endpoint && (
+                                                <ThemedText style={styles.cipherDetail} numberOfLines={1} ellipsizeMode="middle">
+                                                    {diagnostics.cipher.endpoint}
+                                                </ThemedText>
+                                            )}
+                                            {diagnostics.cipher.error && (
+                                                <ThemedText style={styles.errorText} numberOfLines={2}>
+                                                    {diagnostics.cipher.error}
+                                                </ThemedText>
+                                            )}
+                                        </View>
+                                    </View>
+                                )}
                             </View>
                         )}
 
@@ -314,6 +357,20 @@ const styles = StyleSheet.create({
     metricLabel: {
         opacity: 0.7,
         fontSize: 13,
+    },
+    cipherValue: {
+        flex: 1,
+        alignItems: 'flex-end',
+        gap: 2,
+    },
+    cipherStatusLine: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    cipherDetail: {
+        fontSize: 12,
+        opacity: 0.75,
     },
     sectionTitle: {
         marginBottom: 4,
