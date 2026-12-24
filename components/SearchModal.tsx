@@ -264,7 +264,11 @@ export const SearchModal = React.memo(function SearchModal({
                             onEndReached={handleLoadMore}
                             onEndReachedThreshold={0.4}
                             ListEmptyComponent={
-                                <ThemedText style={styles.emptyText}>No local items found</ThemedText>
+                                <ThemedText style={styles.emptyText} testID="search-local-empty-text">
+                                    {!error && localIndexedCount === 0
+                                        ? 'No local library folders indexed. Configure allowedLocalPaths in ukulele.yml.'
+                                        : 'No local items found'}
+                                </ThemedText>
                             }
                             ListFooterComponent={
                                 localHasMore ? (

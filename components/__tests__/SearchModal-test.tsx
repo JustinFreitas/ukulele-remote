@@ -135,12 +135,61 @@ describe('SearchModal', () => {
     expect(onQueueItem).toHaveBeenCalledWith('https://www.youtube.com/watch?v=battle1', true);
   });
 
+  it('shows helpful config hint when no local library folders are indexed', async () => {
+    (UkuleleApi.searchLibrary as jest.Mock).mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      indexedCount: 0,
+    });
+
+    const { getByText, queryByText } = render(
+      <SearchModal visible={true} onClose={jest.fn()} onQueueItem={jest.fn()} />
+    );
+
+    await act(async () => {
+      jest.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(
+      getByText('No local library folders indexed. Configure allowedLocalPaths in ukulele.yml.')
+    ).toBeTruthy();
+    expect(queryByText('No local items found')).toBeNull();
+  });
+
+  it('shows generic empty message when local library is indexed but query has no matches', async () => {
+    (UkuleleApi.searchLibrary as jest.Mock).mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      indexedCount: 42,
+    });
+
+    const { getByText } = render(
+      <SearchModal visible={true} onClose={jest.fn()} onQueueItem={jest.fn()} />
+    );
+
+    await act(async () => {
+      jest.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getByText('No local items found')).toBeTruthy();
+  });
+
   it('reports search errors through onError and renders inline error text', async () => {
     jest.useRealTimers();
     const onError = jest.fn();
     (UkuleleApi.searchLibrary as jest.Mock).mockRejectedValueOnce(new Error('Index offline'));
 
-    const { getByTestId } = render(
+    const { getByTestId, queryByText } = render(
       <SearchModal
         visible={true}
         onClose={jest.fn()}
@@ -151,5 +200,8 @@ describe('SearchModal', () => {
 
     await waitFor(() => expect(getByTestId('search-error-text')).toBeTruthy());
     expect(onError).toHaveBeenCalledWith('Library Search Failed', 'Index offline');
+    expect(
+      queryByText('No local library folders indexed. Configure allowedLocalPaths in ukulele.yml.')
+    ).toBeNull();
   });
 });
