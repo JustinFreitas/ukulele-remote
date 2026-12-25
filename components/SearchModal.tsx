@@ -1,12 +1,12 @@
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
-import { LibraryItemDto, SearchResultDto, UkuleleApi } from '@/constants/ukulele-api';
+import { LibraryBreadcrumbDto, LibraryItemDto, SearchResultDto, UkuleleApi } from '@/constants/ukulele-api';
 import { useThemeColor } from '@/hooks/use-theme-color';
 import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Modal, StyleSheet, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, FlatList, Modal, ScrollView, StyleSheet, TextInput, TouchableOpacity, View } from 'react-native';
 
-type SearchTab = 'local' | 'youtube';
+type SearchTab = 'local' | 'browse' | 'youtube';
 
 const LOCAL_PAGE_SIZE = 50;
 const DEBOUNCE_MS = 300;
@@ -27,6 +27,7 @@ type Props = {
     visible: boolean;
     onClose: () => void;
     onQueueItem: (source: string, playNext?: boolean) => Promise<boolean>;
+    onPlaySfx?: (source: string) => Promise<void>;
     onError?: (title: string, message: string) => void;
 };
 
@@ -34,6 +35,7 @@ export const SearchModal = React.memo(function SearchModal({
     visible,
     onClose,
     onQueueItem,
+    onPlaySfx,
     onError,
 }: Props) {
     const [activeTab, setActiveTab] = useState<SearchTab>('local');
@@ -42,6 +44,10 @@ export const SearchModal = React.memo(function SearchModal({
     const [localTotal, setLocalTotal] = useState(0);
     const [localIndexedCount, setLocalIndexedCount] = useState(0);
     const [localHasMore, setLocalHasMore] = useState(false);
+    const [currentFolderToken, setCurrentFolderToken] = useState('');
+    const [browseItems, setBrowseItems] = useState<LibraryItemDto[]>([]);
+    const [browseBreadcrumbs, setBrowseBreadcrumbs] = useState<LibraryBreadcrumbDto[]>([]);
+    const [browseIndexedCount, setBrowseIndexedCount] = useState(0);
     const [youtubeItems, setYoutubeItems] = useState<SearchResultDto[]>([]);
     const [loading, setLoading] = useState(false);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -117,6 +123,28 @@ export const SearchModal = React.memo(function SearchModal({
         }
     }, []);
 
+    const runBrowse = useCallback(async (parent: string) => {
+        const seq = ++requestSeqRef.current;
+        setLoading(true);
+        setError(null);
+        try {
+            const res = await UkuleleApi.browseLibrary(parent);
+            if (!visibleRef.current || seq !== requestSeqRef.current) return;
+            setBrowseItems(res.items);
+            setBrowseBreadcrumbs(res.breadcrumbs);
+            setBrowseIndexedCount(res.indexedCount);
+        } catch (e: any) {
+            if (!visibleRef.current || seq !== requestSeqRef.current) return;
+            const msg = e?.message || 'Failed to browse library';
+            setError(msg);
+            onErrorRef.current?.('Browse Library Failed', msg);
+        } finally {
+            if (seq === requestSeqRef.current) {
+                setLoading(false);
+            }
+        }
+    }, []);
+
     useEffect(() => {
         if (!visible) {
             if (debounceRef.current) {
@@ -128,7 +156,14 @@ export const SearchModal = React.memo(function SearchModal({
 
         if (debounceRef.current) {
             clearTimeout(debounceRef.current);
+            debounceRef.current = null;
         }
+
+        if (activeTab === 'browse') {
+            void runBrowse(currentFolderToken);
+            return;
+        }
+
         debounceRef.current = setTimeout(() => {
             debounceRef.current = null;
             if (activeTab === 'local') {
@@ -144,7 +179,7 @@ export const SearchModal = React.memo(function SearchModal({
                 debounceRef.current = null;
             }
         };
-    }, [visible, activeTab, query, runLocalSearch, runYoutubeSearch]);
+    }, [visible, activeTab, query, currentFolderToken, runLocalSearch, runYoutubeSearch, runBrowse]);
 
     const handleQueue = useCallback(async (source: string, playNext: boolean, rowKey: string) => {
         setBusyKey(`${rowKey}:${playNext ? 'next' : 'add'}`);
@@ -156,6 +191,18 @@ export const SearchModal = React.memo(function SearchModal({
             setBusyKey(null);
         }
     }, [onQueueItem]);
+
+    const handlePlaySfx = useCallback(async (source: string, rowKey: string) => {
+        if (!onPlaySfx) return;
+        setBusyKey(`${rowKey}:sfx`);
+        try {
+            await onPlaySfx(source);
+        } catch (e: any) {
+            onErrorRef.current?.('SFX Failed', e?.message || 'Failed to play SFX');
+        } finally {
+            setBusyKey(null);
+        }
+    }, [onPlaySfx]);
 
     const handleLoadMore = useCallback(() => {
         if (activeTab !== 'local' || !localHasMore || loading || loadingMore) return;
@@ -170,6 +217,25 @@ export const SearchModal = React.memo(function SearchModal({
         setLoadingMore(false);
         setActiveTab(tab);
     };
+
+    const handleOpenFolder = useCallback((token: string) => {
+        requestSeqRef.current += 1;
+        setError(null);
+        setLoading(false);
+        setLoadingMore(false);
+        setCurrentFolderToken(token);
+        setActiveTab('browse');
+    }, []);
+
+    const handleNavigateUp = useCallback(() => {
+        if (browseBreadcrumbs.length >= 2) {
+            setCurrentFolderToken(browseBreadcrumbs[browseBreadcrumbs.length - 2].token);
+        } else {
+            setCurrentFolderToken('');
+        }
+    }, [browseBreadcrumbs]);
+
+    const canNavigateUp = browseBreadcrumbs.length > 1 || currentFolderToken.length > 0;
 
     return (
         <Modal
@@ -206,6 +272,15 @@ export const SearchModal = React.memo(function SearchModal({
                             </ThemedText>
                         </TouchableOpacity>
                         <TouchableOpacity
+                            style={[styles.tabBtn, activeTab === 'browse' && styles.tabBtnActive]}
+                            onPress={() => handleSwitchTab('browse')}
+                            testID="search-tab-browse"
+                        >
+                            <ThemedText style={[styles.tabText, activeTab === 'browse' && styles.tabTextActive]}>
+                                Folders
+                            </ThemedText>
+                        </TouchableOpacity>
+                        <TouchableOpacity
                             style={[styles.tabBtn, activeTab === 'youtube' && styles.tabBtnActive]}
                             onPress={() => handleSwitchTab('youtube')}
                             testID="search-tab-youtube"
@@ -216,28 +291,77 @@ export const SearchModal = React.memo(function SearchModal({
                         </TouchableOpacity>
                     </View>
 
-                    <View style={[styles.searchBox, { backgroundColor: inputBg }]}>
-                        <Ionicons name="search-outline" size={18} color={iconColor} />
-                        <TextInput
-                            style={[styles.searchInput, { color: textColor }]}
-                            placeholder={activeTab === 'local' ? 'Search local files & folders...' : 'Search YouTube...'}
-                            placeholderTextColor="#888"
-                            value={query}
-                            onChangeText={setQuery}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            testID="search-input"
-                        />
-                        {query.length > 0 && (
+                    {activeTab === 'browse' ? (
+                        <View style={styles.breadcrumbBar}>
                             <TouchableOpacity
-                                onPress={() => setQuery('')}
-                                accessibilityLabel="Clear search"
-                                testID="search-clear-button"
+                                style={[
+                                    styles.upBtn,
+                                    { backgroundColor: inputBg },
+                                    !canNavigateUp && { opacity: 0.4 },
+                                ]}
+                                onPress={handleNavigateUp}
+                                disabled={!canNavigateUp}
+                                accessibilityLabel="Parent folder"
+                                testID="browse-up-button"
                             >
-                                <Ionicons name="close-circle" size={18} color={iconColor} />
+                                <Ionicons name="arrow-up" size={16} color={iconColor} />
                             </TouchableOpacity>
-                        )}
-                    </View>
+                            <ScrollView
+                                horizontal
+                                showsHorizontalScrollIndicator={false}
+                                contentContainerStyle={styles.breadcrumbScroll}
+                            >
+                                {browseBreadcrumbs.map((crumb, idx) => {
+                                    const isLast = idx === browseBreadcrumbs.length - 1;
+                                    return (
+                                        <React.Fragment key={`${crumb.token || 'root'}-${idx}`}>
+                                            {idx > 0 && (
+                                                <ThemedText style={styles.breadcrumbSep}>/</ThemedText>
+                                            )}
+                                            <TouchableOpacity
+                                                onPress={() => setCurrentFolderToken(crumb.token)}
+                                                disabled={isLast}
+                                                testID={`browse-breadcrumb-${crumb.token || 'root'}`}
+                                                style={styles.breadcrumbChip}
+                                            >
+                                                <ThemedText
+                                                    style={[
+                                                        styles.breadcrumbText,
+                                                        isLast && styles.breadcrumbTextActive,
+                                                    ]}
+                                                >
+                                                    {crumb.name}
+                                                </ThemedText>
+                                            </TouchableOpacity>
+                                        </React.Fragment>
+                                    );
+                                })}
+                            </ScrollView>
+                        </View>
+                    ) : (
+                        <View style={[styles.searchBox, { backgroundColor: inputBg }]}>
+                            <Ionicons name="search-outline" size={18} color={iconColor} />
+                            <TextInput
+                                style={[styles.searchInput, { color: textColor }]}
+                                placeholder={activeTab === 'local' ? 'Search local files & folders...' : 'Search YouTube...'}
+                                placeholderTextColor="#888"
+                                value={query}
+                                onChangeText={setQuery}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                testID="search-input"
+                            />
+                            {query.length > 0 && (
+                                <TouchableOpacity
+                                    onPress={() => setQuery('')}
+                                    accessibilityLabel="Clear search"
+                                    testID="search-clear-button"
+                                >
+                                    <Ionicons name="close-circle" size={18} color={iconColor} />
+                                </TouchableOpacity>
+                            )}
+                        </View>
+                    )}
 
                     {activeTab === 'local' && !loading && localIndexedCount > 0 && (
                         <ThemedText style={styles.countHint}>
@@ -254,7 +378,9 @@ export const SearchModal = React.memo(function SearchModal({
                     {loading ? (
                         <View style={styles.centerBox}>
                             <ActivityIndicator size="small" color={tintColor} />
-                            <ThemedText style={styles.mutedText}>Searching...</ThemedText>
+                            <ThemedText style={styles.mutedText}>
+                                {activeTab === 'browse' ? 'Loading folder...' : 'Searching...'}
+                            </ThemedText>
                         </View>
                     ) : activeTab === 'local' ? (
                         <FlatList
@@ -294,21 +420,157 @@ export const SearchModal = React.memo(function SearchModal({
                                         color={item.isDirectory ? '#F57C00' : iconColor}
                                         style={styles.rowIcon}
                                     />
-                                    <View style={styles.rowInfo}>
-                                        <View style={styles.rowTitleLine}>
-                                            <ThemedText type="defaultSemiBold" style={styles.rowTitle} numberOfLines={1}>
-                                                {item.name}
-                                            </ThemedText>
-                                            {item.isDirectory && (
+                                    {item.isDirectory ? (
+                                        <TouchableOpacity
+                                            style={styles.rowInfo}
+                                            onPress={() => handleOpenFolder(item.token)}
+                                            accessibilityLabel={`Open folder ${item.name}`}
+                                            testID={`search-open-folder-${item.token}`}
+                                        >
+                                            <View style={styles.rowTitleLine}>
+                                                <ThemedText type="defaultSemiBold" style={styles.rowTitle} numberOfLines={1}>
+                                                    {item.name}
+                                                </ThemedText>
                                                 <View style={styles.dirBadge}>
                                                     <ThemedText style={styles.dirBadgeText}>DIR</ThemedText>
                                                 </View>
-                                            )}
+                                            </View>
+                                            <ThemedText style={styles.rowSubtitle} numberOfLines={1} ellipsizeMode="middle">
+                                                {item.relativePath}
+                                            </ThemedText>
+                                        </TouchableOpacity>
+                                    ) : (
+                                        <View style={styles.rowInfo}>
+                                            <View style={styles.rowTitleLine}>
+                                                <ThemedText type="defaultSemiBold" style={styles.rowTitle} numberOfLines={1}>
+                                                    {item.name}
+                                                </ThemedText>
+                                            </View>
+                                            <ThemedText style={styles.rowSubtitle} numberOfLines={1} ellipsizeMode="middle">
+                                                {item.relativePath}
+                                            </ThemedText>
                                         </View>
-                                        <ThemedText style={styles.rowSubtitle} numberOfLines={1} ellipsizeMode="middle">
-                                            {item.relativePath}
-                                        </ThemedText>
-                                    </View>
+                                    )}
+                                    {!item.isDirectory && onPlaySfx && (
+                                        <TouchableOpacity
+                                            style={styles.rowSfxBtn}
+                                            onPress={() => void handlePlaySfx(item.token, item.token)}
+                                            disabled={busyKey !== null}
+                                            accessibilityLabel="Play as SFX"
+                                            testID={`search-sfx-${item.token}`}
+                                        >
+                                            {busyKey === `${item.token}:sfx` ? (
+                                                <ActivityIndicator size="small" color="#ffffff" />
+                                            ) : (
+                                                <Ionicons name="flash-outline" size={16} color="#ffffff" />
+                                            )}
+                                        </TouchableOpacity>
+                                    )}
+                                    <TouchableOpacity
+                                        style={styles.rowNextBtn}
+                                        onPress={() => void handleQueue(item.token, true, item.token)}
+                                        disabled={busyKey !== null}
+                                        accessibilityLabel="Play next"
+                                        testID={`search-play-next-${item.token}`}
+                                    >
+                                        {busyKey === `${item.token}:next` ? (
+                                            <ActivityIndicator size="small" color="#ffffff" />
+                                        ) : (
+                                            <Ionicons name="play-skip-forward-outline" size={16} color="#ffffff" />
+                                        )}
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                        style={styles.rowAddBtn}
+                                        onPress={() => void handleQueue(item.token, false, item.token)}
+                                        disabled={busyKey !== null}
+                                        accessibilityLabel="Add to queue"
+                                        testID={`search-queue-${item.token}`}
+                                    >
+                                        {busyKey === `${item.token}:add` ? (
+                                            <ActivityIndicator size="small" color="#ffffff" />
+                                        ) : (
+                                            <Ionicons name="add" size={18} color="#ffffff" />
+                                        )}
+                                    </TouchableOpacity>
+                                </View>
+                            )}
+                        />
+                    ) : activeTab === 'browse' ? (
+                        <FlatList
+                            data={browseItems}
+                            keyExtractor={(item) => item.token}
+                            style={styles.list}
+                            ListEmptyComponent={
+                                <ThemedText style={styles.emptyText} testID="browse-empty-text">
+                                    {!error && browseIndexedCount === 0
+                                        ? 'No local library folders indexed. Configure allowedLocalPaths in ukulele.yml.'
+                                        : 'This folder is empty'}
+                                </ThemedText>
+                            }
+                            renderItem={({ item }) => (
+                                <View style={[styles.resultRow, { backgroundColor: cardBg }]}>
+                                    {item.isDirectory ? (
+                                        <TouchableOpacity
+                                            style={styles.browseFolderTap}
+                                            onPress={() => setCurrentFolderToken(item.token)}
+                                            accessibilityLabel={`Open folder ${item.name}`}
+                                            testID={`browse-folder-${item.token}`}
+                                        >
+                                            <Ionicons
+                                                name="folder-outline"
+                                                size={20}
+                                                color="#F57C00"
+                                                style={styles.rowIcon}
+                                            />
+                                            <View style={styles.rowInfo}>
+                                                <View style={styles.rowTitleLine}>
+                                                    <ThemedText type="defaultSemiBold" style={styles.rowTitle} numberOfLines={1}>
+                                                        {item.name}
+                                                    </ThemedText>
+                                                    <View style={styles.dirBadge}>
+                                                        <ThemedText style={styles.dirBadgeText}>DIR</ThemedText>
+                                                    </View>
+                                                </View>
+                                                <ThemedText style={styles.rowSubtitle} numberOfLines={1} ellipsizeMode="middle">
+                                                    {item.relativePath}
+                                                </ThemedText>
+                                            </View>
+                                        </TouchableOpacity>
+                                    ) : (
+                                        <>
+                                            <Ionicons
+                                                name="musical-note-outline"
+                                                size={20}
+                                                color={iconColor}
+                                                style={styles.rowIcon}
+                                            />
+                                            <View style={styles.rowInfo}>
+                                                <View style={styles.rowTitleLine}>
+                                                    <ThemedText type="defaultSemiBold" style={styles.rowTitle} numberOfLines={1}>
+                                                        {item.name}
+                                                    </ThemedText>
+                                                </View>
+                                                <ThemedText style={styles.rowSubtitle} numberOfLines={1} ellipsizeMode="middle">
+                                                    {item.relativePath}
+                                                </ThemedText>
+                                            </View>
+                                        </>
+                                    )}
+                                    {!item.isDirectory && onPlaySfx && (
+                                        <TouchableOpacity
+                                            style={styles.rowSfxBtn}
+                                            onPress={() => void handlePlaySfx(item.token, item.token)}
+                                            disabled={busyKey !== null}
+                                            accessibilityLabel="Play as SFX"
+                                            testID={`search-sfx-${item.token}`}
+                                        >
+                                            {busyKey === `${item.token}:sfx` ? (
+                                                <ActivityIndicator size="small" color="#ffffff" />
+                                            ) : (
+                                                <Ionicons name="flash-outline" size={16} color="#ffffff" />
+                                            )}
+                                        </TouchableOpacity>
+                                    )}
                                     <TouchableOpacity
                                         style={styles.rowNextBtn}
                                         onPress={() => void handleQueue(item.token, true, item.token)}
@@ -361,6 +623,21 @@ export const SearchModal = React.memo(function SearchModal({
                                                 {item.author} · {formatDuration(item.duration)}
                                             </ThemedText>
                                         </View>
+                                        {onPlaySfx && (
+                                            <TouchableOpacity
+                                                style={styles.rowSfxBtn}
+                                                onPress={() => void handlePlaySfx(item.uri, rowKey)}
+                                                disabled={busyKey !== null}
+                                                accessibilityLabel="Play as SFX"
+                                                testID={`search-sfx-yt-${index}`}
+                                            >
+                                                {busyKey === `${rowKey}:sfx` ? (
+                                                    <ActivityIndicator size="small" color="#ffffff" />
+                                                ) : (
+                                                    <Ionicons name="flash-outline" size={16} color="#ffffff" />
+                                                )}
+                                            </TouchableOpacity>
+                                        )}
                                         <TouchableOpacity
                                             style={styles.rowNextBtn}
                                             onPress={() => void handleQueue(item.uri, true, rowKey)}
@@ -457,6 +734,49 @@ const styles = StyleSheet.create({
         gap: 8,
         marginBottom: 8,
     },
+    breadcrumbBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginBottom: 8,
+    },
+    upBtn: {
+        width: 32,
+        height: 32,
+        borderRadius: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+    },
+    breadcrumbScroll: {
+        alignItems: 'center',
+        gap: 4,
+    },
+    breadcrumbChip: {
+        paddingHorizontal: 6,
+        paddingVertical: 4,
+        borderRadius: 6,
+    },
+    breadcrumbSep: {
+        fontSize: 12,
+        opacity: 0.45,
+    },
+    breadcrumbText: {
+        fontSize: 12,
+        color: '#0a7ea4',
+        fontWeight: '600',
+    },
+    breadcrumbTextActive: {
+        color: undefined,
+        opacity: 0.85,
+    },
+    browseFolderTap: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        minWidth: 0,
+    },
     searchInput: {
         flex: 1,
         minWidth: 0,
@@ -531,6 +851,14 @@ const styles = StyleSheet.create({
         color: '#ffffff',
         fontSize: 9,
         fontWeight: '700',
+    },
+    rowSfxBtn: {
+        backgroundColor: '#7B1FA2',
+        width: 32,
+        height: 32,
+        borderRadius: 6,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     rowNextBtn: {
         backgroundColor: '#0a7ea4',

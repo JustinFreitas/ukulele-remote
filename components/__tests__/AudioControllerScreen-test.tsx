@@ -2,7 +2,7 @@ import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { Alert, AppState, Platform } from 'react-native';
 import AudioControllerScreen from '@/app/index';
-import { getApiBaseUrl, getApiToken, hasStaticApiToken, setApiToken, UkuleleApi, UnauthorizedError } from '@/constants/ukulele-api';
+import { getApiBaseUrl, getApiToken, hasStaticApiToken, hydrateApiToken, setApiToken, UkuleleApi, UnauthorizedError } from '@/constants/ukulele-api';
 import WebSocketService from '@/services/WebSocketService';
 
 jest.setTimeout(15000);
@@ -35,6 +35,7 @@ jest.mock('@/constants/ukulele-api', () => {
     UnauthorizedError: MockUnauthorizedError,
     getApiBaseUrl: jest.fn(() => 'http://localhost:8080/api'),
     getApiToken: jest.fn(() => 'test-token'),
+    hydrateApiToken: jest.fn(async () => 'test-token'),
     setApiToken: jest.fn(),
     clearApiToken: jest.fn(),
     hasStaticApiToken: jest.fn(() => false),
@@ -46,6 +47,8 @@ jest.mock('@/constants/ukulele-api', () => {
     getQueue: jest.fn(),
     getSecurityStats: jest.fn(),
     play: jest.fn(),
+    playSfx: jest.fn(),
+    stopSfx: jest.fn(),
     previous: jest.fn(),
     pause: jest.fn(),
     resume: jest.fn(),
@@ -67,9 +70,11 @@ jest.mock('@/constants/ukulele-api', () => {
     getDiagnostics: jest.fn(),
     runPlaybackCanary: jest.fn(),
     searchLibrary: jest.fn(),
+    browseLibrary: jest.fn(),
     searchRemote: jest.fn(),
     getPresets: jest.fn(),
     savePreset: jest.fn(),
+    updatePreset: jest.fn(),
     deletePreset: jest.fn(),
     activatePreset: jest.fn(),
   },
@@ -113,6 +118,7 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
 
     (getApiBaseUrl as jest.Mock).mockReturnValue('http://localhost:8080/api');
     (getApiToken as jest.Mock).mockReturnValue('test-token');
+    (hydrateApiToken as jest.Mock).mockResolvedValue('test-token');
     (hasStaticApiToken as jest.Mock).mockReturnValue(false);
     (UkuleleApi.getConfig as jest.Mock).mockResolvedValue({
       useWebsockets: true,
@@ -153,6 +159,8 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
       lastCanary: null,
     });
     (UkuleleApi.play as jest.Mock).mockResolvedValue(undefined);
+    (UkuleleApi.playSfx as jest.Mock).mockResolvedValue(undefined);
+    (UkuleleApi.stopSfx as jest.Mock).mockResolvedValue(undefined);
     (UkuleleApi.previous as jest.Mock).mockResolvedValue(undefined);
     (UkuleleApi.setDuck as jest.Mock).mockResolvedValue(undefined);
     (UkuleleApi.skip as jest.Mock).mockResolvedValue(undefined);
@@ -165,8 +173,16 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
       hasMore: false,
       indexedCount: 0,
     });
+    (UkuleleApi.browseLibrary as jest.Mock).mockResolvedValue({
+      parentToken: '',
+      parentName: 'Library',
+      breadcrumbs: [{ token: '', name: 'Library' }],
+      items: [],
+      indexedCount: 0,
+    });
     (UkuleleApi.searchRemote as jest.Mock).mockResolvedValue([]);
     (UkuleleApi.getPresets as jest.Mock).mockResolvedValue([]);
+    (UkuleleApi.updatePreset as jest.Mock).mockResolvedValue(undefined);
     (UkuleleApi.activatePreset as jest.Mock).mockResolvedValue(undefined);
   });
 
@@ -367,6 +383,7 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
   it('pauses all API/WS traffic when token is missing and resumes after saving token', async () => {
     let storedToken: string | undefined;
     (getApiToken as jest.Mock).mockImplementation(() => storedToken);
+    (hydrateApiToken as jest.Mock).mockImplementation(async () => storedToken);
     (setApiToken as jest.Mock).mockImplementation((t: string) => { storedToken = t; });
 
     const { getByTestId, unmount } = render(<AudioControllerScreen />);
@@ -725,6 +742,133 @@ describe('AudioControllerScreen (WebSocket, Polling, AppState & Fade Fixes)', ()
       fade: true,
       allowEmptyChannel: true,
     });
+    unmount();
+  });
+
+  it('gates TokenModal and API/WS traffic until AsyncStorage token hydration completes on native', async () => {
+    (getApiToken as jest.Mock).mockReturnValue(undefined);
+    let resolveHydrate!: (token: string | undefined) => void;
+    (hydrateApiToken as jest.Mock).mockImplementationOnce(
+      () => new Promise<string | undefined>((resolve) => { resolveHydrate = resolve; })
+    );
+
+    const { queryByTestId, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    // Neither API/WS nor TokenModal should fire before hydration resolves
+    expect(UkuleleApi.getConfig).not.toHaveBeenCalled();
+    expect(UkuleleApi.getGuilds).not.toHaveBeenCalled();
+    expect(WebSocketService.connect).not.toHaveBeenCalled();
+    expect(queryByTestId('token-input')).toBeNull();
+
+    // Hydrate with a persisted token -> connects cleanly without showing TokenModal
+    await act(async () => {
+      resolveHydrate('persisted-native-token');
+    });
+    await flushMicrotasks();
+
+    expect(queryByTestId('token-input')).toBeNull();
+    expect(UkuleleApi.getGuilds).toHaveBeenCalled();
+    expect(WebSocketService.connect).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('plays SFX from SearchModal without closing it, shows active SFX chip, and stops SFX', async () => {
+    (UkuleleApi.getPlayer as jest.Mock).mockResolvedValue({
+      guildId: 'guild-1',
+      isPaused: false,
+      volume: 500,
+      repeatTrack: false,
+      queueLooping: false,
+      currentTrack: {
+        title: 'Forest Loop',
+        author: 'Ambience',
+        uri: 'local:forest',
+        duration: 120000,
+        position: 5000,
+        isReplayGain: false,
+        replayGainDb: null,
+      },
+      activeSfx: {
+        title: 'Wolf Howl',
+        author: 'SFX',
+        uri: 'local:howl',
+        duration: 3000,
+        position: 500,
+        isReplayGain: false,
+        replayGainDb: null,
+      },
+      remainingDuration: 115000,
+      minVolume: 0,
+      maxVolume: 800,
+      isReplayGainEnabled: true,
+      queueSize: 0,
+      channelId: 'chan-1',
+      trackFade: false,
+      isFadedOut: false,
+    });
+    (UkuleleApi.searchLibrary as jest.Mock).mockResolvedValueOnce({
+      items: [
+        { token: 'local:howl', name: 'Wolf Howl.wav', relativePath: 'SFX/Wolf Howl.wav', isDirectory: false },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      indexedCount: 10,
+    });
+
+    const { getByTestId, getByText, queryByTestId, unmount } = render(<AudioControllerScreen />);
+    await flushMicrotasks();
+
+    expect(getByTestId('active-sfx-chip')).toBeTruthy();
+    expect(getByText('⚡ SFX: Wolf Howl')).toBeTruthy();
+
+    // Open SearchModal and trigger SFX without closing modal
+    fireEvent.press(getByTestId('open-search-button'));
+    await act(async () => {
+      jest.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      fireEvent.press(getByTestId('search-sfx-local:howl'));
+      await Promise.resolve();
+    });
+    expect(UkuleleApi.playSfx).toHaveBeenCalledWith('guild-1', 'local:howl', {
+      channelId: undefined,
+      allowEmptyChannel: true,
+    });
+    expect(getByTestId('search-tab-local')).toBeTruthy();
+
+    fireEvent.press(getByTestId('search-close-button'));
+
+    // Stop active SFX from chip
+    (UkuleleApi.getPlayer as jest.Mock).mockResolvedValueOnce({
+      guildId: 'guild-1',
+      isPaused: false,
+      volume: 500,
+      repeatTrack: false,
+      queueLooping: false,
+      currentTrack: null,
+      activeSfx: null,
+      remainingDuration: 0,
+      minVolume: 0,
+      maxVolume: 800,
+      isReplayGainEnabled: true,
+      queueSize: 0,
+      channelId: 'chan-1',
+      trackFade: false,
+      isFadedOut: false,
+    });
+    await act(async () => {
+      fireEvent.press(getByTestId('stop-sfx-button'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(UkuleleApi.stopSfx).toHaveBeenCalledWith('guild-1');
+    expect(queryByTestId('active-sfx-chip')).toBeNull();
     unmount();
   });
 });

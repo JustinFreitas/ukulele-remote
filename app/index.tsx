@@ -21,6 +21,7 @@ import {
   getApiBaseUrl,
   getApiToken,
   hasStaticApiToken,
+  hydrateApiToken,
   PlayerEventDto,
   ScenePresetDto,
   setApiToken,
@@ -70,6 +71,7 @@ export default function AudioControllerScreen() {
   const [volume, setVolume] = useState(0.5);
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentTrack, setCurrentTrack] = useState<string | null>(null);
+  const [activeSfx, setActiveSfx] = useState<string | null>(null);
   const [currentTrackUri, setCurrentTrackUri] = useState<string | null>(null);
   const [currentTrackCacheState, setCurrentTrackCacheState] = useState<TrackCacheState>(null);
   const [cacheStats, setCacheStats] = useState<CacheStatsDto | null>(null);
@@ -93,10 +95,12 @@ export default function AudioControllerScreen() {
   const lastDuckUpdate = useRef<number>(0);
   const [isFadeSkipping, setIsFadeSkipping] = useState(false);
   const fadeSkipInFlightRef = useRef<boolean>(false);
+  const [tokenHydrated, setTokenHydrated] = useState<boolean>(() => Platform.OS === 'web' || Boolean(getApiToken()));
   const [authRequired, setAuthRequired] = useState<boolean>(() => !getApiToken());
   const [tokenModalVisible, setTokenModalVisible] = useState<boolean>(() => !getApiToken());
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [tokenEpoch, setTokenEpoch] = useState(0);
+  const tokenHydratedRef = useRef<boolean>(tokenHydrated);
   const authRequiredRef = useRef<boolean>(authRequired);
   const headerIconColor = useThemeColor({}, 'icon');
 
@@ -159,6 +163,7 @@ export default function AudioControllerScreen() {
   const connectedChannelIdRef = useRef<string | null>(connectedChannelId);
 
   useEffect(() => {
+    tokenHydratedRef.current = tokenHydrated;
     authRequiredRef.current = authRequired;
     connectionStatusRef.current = connectionStatus;
     useWebsocketsRef.current = useWebsockets;
@@ -185,6 +190,23 @@ export default function AudioControllerScreen() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (tokenHydrated) return;
+    let active = true;
+    void hydrateApiToken().then(token => {
+      if (!active || !isMountedRef.current) return;
+      const missing = !token;
+      tokenHydratedRef.current = true;
+      authRequiredRef.current = missing;
+      setAuthRequired(missing);
+      setTokenModalVisible(missing);
+      setTokenHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [tokenHydrated]);
 
   const ensureConfig = async (): Promise<{ useWebsockets: boolean; pollIntervalFast: number; pollIntervalSlow: number }> => {
     if (configLoadedRef.current) {
@@ -294,6 +316,8 @@ export default function AudioControllerScreen() {
     WebSocketService.disconnect();
     setApiToken(token);
     setTokenError(null);
+    tokenHydratedRef.current = true;
+    setTokenHydrated(true);
     authRequiredRef.current = false;
     setAuthRequired(false);
     setTokenModalVisible(false);
@@ -479,6 +503,9 @@ export default function AudioControllerScreen() {
     if (status.activePresetId !== undefined) {
       setActivePresetId(status.activePresetId ?? null);
     }
+    if (status.activeSfx !== undefined) {
+      setActiveSfx(status.activeSfx?.title ?? null);
+    }
     setCurrentTrack(status.currentTrack?.title || null);
     setCurrentTrackUri(status.currentTrack?.uri || null);
     setCurrentTrackCacheState(status.currentTrack?.cacheState ?? null);
@@ -552,7 +579,7 @@ export default function AudioControllerScreen() {
           backgroundedAtRef.current = Date.now();
         }
       } else if (nextAppState === 'active') {
-        if (authRequiredRef.current) return;
+        if (!tokenHydratedRef.current || authRequiredRef.current) return;
         const backgroundedAt = backgroundedAtRef.current;
         backgroundedAtRef.current = null;
         const wasBackgroundedLong = backgroundedAt !== null && Date.now() - backgroundedAt > 20000;
@@ -571,7 +598,7 @@ export default function AudioControllerScreen() {
   }, []);
 
   useEffect(() => {
-    if (!guildId || authRequired) return;
+    if (!guildId || !tokenHydrated || authRequired) return;
     const pollDiag = () => {
       void UkuleleApi.getDiagnostics()
         .then(diag => {
@@ -584,14 +611,14 @@ export default function AudioControllerScreen() {
     pollDiag();
     const diagInterval = setInterval(pollDiag, 300000);
     return () => clearInterval(diagInterval);
-  }, [guildId, authRequired, tokenEpoch]);
+  }, [guildId, tokenHydrated, authRequired, tokenEpoch]);
 
   useEffect(() => {
     let isMounted = true;
     let statusTimeout: any;
     let queueTimeout: any;
 
-    if (authRequired) {
+    if (!tokenHydrated || authRequired) {
       clearTimeout(statusTimeout);
       clearTimeout(queueTimeout);
       WebSocketService.disconnect();
@@ -729,7 +756,7 @@ export default function AudioControllerScreen() {
       WebSocketService.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guildId, authRequired, tokenEpoch]);
+  }, [guildId, tokenHydrated, authRequired, tokenEpoch]);
 
   const confirmAsync = (title: string, message: string, confirmText: string): Promise<boolean> =>
     new Promise((resolve) => {
@@ -1159,6 +1186,49 @@ export default function AudioControllerScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchQueue]);
 
+  const handlePlaySfx = useCallback(async (source: string): Promise<void> => {
+    const gid = guildIdRef.current;
+    if (!gid) return;
+    const guard = await confirmVoiceTargetIfDisconnected();
+    if (!guard.proceed) return;
+    const targetChannel = connectedChannelIdRef.current ? undefined : (selectedChannelIdRef.current || undefined);
+    const invokePlaySfx = (allowEmptyChannel: boolean) =>
+      UkuleleApi.playSfx(gid, source, { channelId: targetChannel, allowEmptyChannel });
+    try {
+      await invokePlaySfx(guard.allowEmptyChannel);
+    } catch (e: any) {
+      if (isEmptyChannelConflict(e)) {
+        const confirmed = await confirmAsync(
+          'Channel is Empty',
+          'No human listeners are in this voice channel. Join anyway?',
+          'Join & Play'
+        );
+        if (!confirmed) return;
+        await invokePlaySfx(true);
+      } else {
+        throw e;
+      }
+    }
+    await fetchPlayerState(gid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleStopSfx = useCallback(async (): Promise<void> => {
+    const gid = guildIdRef.current;
+    if (!gid) return;
+    try {
+      await UkuleleApi.stopSfx(gid);
+      if (isMountedRef.current) {
+        setActiveSfx(null);
+      }
+      await fetchPlayerState(gid);
+    } catch (e: any) {
+      console.error(e);
+      showErrorBanner('Stop SFX Failed', e?.message || 'Failed to stop SFX');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleClearCache = useCallback(async () => {
     try {
       const updated = await UkuleleApi.clearCache();
@@ -1239,6 +1309,7 @@ export default function AudioControllerScreen() {
 
   useWebShortcuts({
     enabled:
+      tokenHydrated &&
       !authRequired &&
       !tokenModalVisible &&
       !diagnosticsVisible &&
@@ -1367,6 +1438,8 @@ export default function AudioControllerScreen() {
           volume={volume}
           onVolumeChange={handleVolumeChange}
           currentTrack={currentTrack}
+          activeSfx={activeSfx}
+          onStopSfx={handleStopSfx}
           minVolume={serverStats.minVolume}
           maxVolume={serverStats.maxVolume}
           position={position}
@@ -1410,6 +1483,7 @@ export default function AudioControllerScreen() {
           visible={searchVisible}
           onClose={handleCloseSearch}
           onQueueItem={handleAddTrack}
+          onPlaySfx={handlePlaySfx}
           onError={handleBannerError}
         />
 
@@ -1433,7 +1507,7 @@ export default function AudioControllerScreen() {
         />
 
         <TokenModal
-          visible={tokenModalVisible}
+          visible={tokenHydrated && tokenModalVisible}
           required={authRequired}
           initialError={tokenError}
           onSave={handleSaveToken}

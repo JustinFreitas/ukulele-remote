@@ -177,4 +177,24 @@ describe('AudioPlayer UI Interactions', () => {
     expect(getByText('Fading...')).toBeTruthy();
     expect(getByTestId('fade-skip-button').props.accessibilityState?.disabled).toBe(true);
   });
+
+  it('renders active SFX chip with stop button when activeSfx is set and hides when null', () => {
+    const onStopSfx = jest.fn();
+    const { getByTestId, getByText, queryByTestId, rerender } = render(
+      <AudioPlayer {...mockProps} activeSfx={null} onStopSfx={onStopSfx} />
+    );
+
+    expect(queryByTestId('active-sfx-chip')).toBeNull();
+    expect(queryByTestId('stop-sfx-button')).toBeNull();
+
+    rerender(
+      <AudioPlayer {...mockProps} activeSfx="Dragon Roar" onStopSfx={onStopSfx} />
+    );
+
+    expect(getByTestId('active-sfx-chip')).toBeTruthy();
+    expect(getByText('⚡ SFX: Dragon Roar')).toBeTruthy();
+
+    fireEvent.press(getByTestId('stop-sfx-button'));
+    expect(onStopSfx).toHaveBeenCalledTimes(1);
+  });
 });

@@ -18,6 +18,7 @@ jest.mock('@/constants/ukulele-api', () => ({
   UkuleleApi: {
     getPresets: jest.fn(),
     savePreset: jest.fn(),
+    updatePreset: jest.fn(),
     deletePreset: jest.fn(),
   },
 }));
@@ -161,5 +162,90 @@ describe('ScenePresetsModal', () => {
     expect(UkuleleApi.deletePreset).toHaveBeenCalledWith('guild-1', 1);
     await waitFor(() => expect(queryByText('Tavern')).toBeNull());
     alertSpy.mockRestore();
+  });
+
+  it('edits and renames an existing preset in place via updatePreset including clearing volume and toggling switches', async () => {
+    const updated = {
+      id: 1,
+      guildId: 'guild-1',
+      name: 'Tavern Night',
+      tracks: 'local:tavern1|local:bard',
+      volume: null,
+      repeatTrack: true,
+      queueLooping: false,
+      trackFade: false,
+      isDucked: true,
+      updatedAt: 1700000009000,
+    };
+    (UkuleleApi.updatePreset as jest.Mock).mockResolvedValueOnce(updated);
+
+    const { getByTestId, getByText, queryByText } = render(
+      <ScenePresetsModal
+        visible={true}
+        guildId="guild-1"
+        onClose={jest.fn()}
+        onActivatePreset={jest.fn()}
+      />
+    );
+
+    await waitFor(() => expect(getByText('Tavern')).toBeTruthy());
+
+    fireEvent.press(getByTestId('preset-edit-1'));
+    expect(getByTestId('preset-form')).toBeTruthy();
+    expect(getByTestId('preset-name-input').props.value).toBe('Tavern');
+    expect(getByTestId('preset-tracks-input').props.value).toBe('local:tavern1|local:tavern2');
+    expect(getByText('Saved Volume: 40%')).toBeTruthy();
+    expect(getByText('Update')).toBeTruthy();
+
+    fireEvent.changeText(getByTestId('preset-name-input'), 'Tavern Night');
+    fireEvent.changeText(getByTestId('preset-tracks-input'), 'local:tavern1|local:bard');
+    fireEvent.press(getByTestId('preset-form-clear-volume'));
+    fireEvent(getByTestId('preset-form-loop-switch'), 'valueChange', false);
+    fireEvent(getByTestId('preset-form-repeat-switch'), 'valueChange', true);
+    fireEvent(getByTestId('preset-form-fade-switch'), 'valueChange', false);
+    fireEvent(getByTestId('preset-form-duck-switch'), 'valueChange', true);
+
+    await act(async () => {
+      fireEvent.press(getByTestId('preset-save-button'));
+    });
+
+    expect(UkuleleApi.updatePreset).toHaveBeenCalledWith('guild-1', 1, {
+      name: 'Tavern Night',
+      tracks: 'local:tavern1|local:bard',
+      volume: null,
+      repeatTrack: true,
+      queueLooping: false,
+      trackFade: false,
+      isDucked: true,
+    });
+    expect(UkuleleApi.savePreset).not.toHaveBeenCalled();
+    expect(queryByText('Tavern')).toBeNull();
+    expect(getByText('Tavern Night')).toBeTruthy();
+    expect(queryByText('preset-form')).toBeNull();
+  });
+
+  it('surfaces update errors through onError and inline error text', async () => {
+    const onError = jest.fn();
+    (UkuleleApi.updatePreset as jest.Mock).mockRejectedValueOnce(new Error('Preset conflict'));
+
+    const { getByTestId, getByText } = render(
+      <ScenePresetsModal
+        visible={true}
+        guildId="guild-1"
+        onClose={jest.fn()}
+        onActivatePreset={jest.fn()}
+        onError={onError}
+      />
+    );
+
+    await waitFor(() => expect(getByText('Tavern')).toBeTruthy());
+    fireEvent.press(getByTestId('preset-edit-1'));
+    await act(async () => {
+      fireEvent.press(getByTestId('preset-save-button'));
+    });
+
+    expect(onError).toHaveBeenCalledWith('Update Preset Failed', 'Preset conflict');
+    expect(getByTestId('presets-error-text')).toBeTruthy();
+    expect(getByText('Preset conflict')).toBeTruthy();
   });
 });

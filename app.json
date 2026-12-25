@@ -2,7 +2,7 @@
   "expo": {
     "name": "Ukulele Remote",
     "slug": "ukulele-remote",
-    "version": "1.2.1",
+    "version": "1.3.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "ukulele-remote",

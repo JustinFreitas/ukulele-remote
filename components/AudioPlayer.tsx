@@ -16,6 +16,8 @@ type Props = {
     volume: number;
     onVolumeChange: (newVolume: number) => void;
     currentTrack: string | null;
+    activeSfx?: string | null;
+    onStopSfx?: () => void;
     minVolume?: number;
     maxVolume?: number;
     position: number;
@@ -43,7 +45,7 @@ type Props = {
     autoFadeIn: boolean;
 };
 
-export function AudioPlayer({ isPlaying, onPlayPause, onNext, onPrev, volume, onVolumeChange, currentTrack, minVolume, maxVolume, position, duration, onSeek, isReplayGain, replayGainDb, isReplayGainEnabled, cacheState, hasNext = true, hasPrev = false, isDucked = false, isFadedOut = false, isFadeSkipping = false, onToggleDuck, onFadeSkip, onFadeIn, onFadeOut, onStop, onShuffle, onToggleRepeat, onToggleLoop, repeat, loop, autoFadeIn }: Props) {
+export function AudioPlayer({ isPlaying, onPlayPause, onNext, onPrev, volume, onVolumeChange, currentTrack, activeSfx = null, onStopSfx, minVolume, maxVolume, position, duration, onSeek, isReplayGain, replayGainDb, isReplayGainEnabled, cacheState, hasNext = true, hasPrev = false, isDucked = false, isFadedOut = false, isFadeSkipping = false, onToggleDuck, onFadeSkip, onFadeIn, onFadeOut, onStop, onShuffle, onToggleRepeat, onToggleLoop, repeat, loop, autoFadeIn }: Props) {
     const iconColor = useThemeColor({}, 'text');
     const trackColor = useThemeColor({ light: '#e0e0e0', dark: '#333333' }, 'text');
     const buttonBgColor = useThemeColor({ light: '#eee', dark: '#2c2c2e' }, 'background');
@@ -117,6 +119,26 @@ export function AudioPlayer({ isPlaying, onPlayPause, onNext, onPrev, volume, on
                     {currentTrack || 'No Track Playing'}
                 </ThemedText>
             </View>
+
+            {activeSfx && (
+                <View style={styles.sfxChipRow}>
+                    <View style={styles.sfxChip} testID="active-sfx-chip">
+                        <ThemedText style={styles.sfxChipText} numberOfLines={1}>
+                            {`⚡ SFX: ${activeSfx}`}
+                        </ThemedText>
+                        {onStopSfx && (
+                            <TouchableOpacity
+                                onPress={onStopSfx}
+                                accessibilityLabel="Stop SFX"
+                                testID="stop-sfx-button"
+                                style={styles.sfxStopBtn}
+                            >
+                                <Ionicons name="close" size={14} color="#ffffff" />
+                            </TouchableOpacity>
+                        )}
+                    </View>
+                </View>
+            )}
 
             <SeekBar position={position} duration={duration} onSeek={onSeek} />
 
@@ -301,6 +323,35 @@ const styles = StyleSheet.create({
     trackTitle: {
         textAlign: 'center',
         flexShrink: 1,
+    },
+    sfxChipRow: {
+        flexDirection: 'row',
+        justifyContent: 'center',
+        alignItems: 'center',
+        marginTop: -12,
+        marginBottom: 12,
+        paddingHorizontal: 12,
+    },
+    sfxChip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        backgroundColor: '#7B1FA2',
+        borderRadius: 14,
+        paddingVertical: 4,
+        paddingLeft: 10,
+        paddingRight: 6,
+        maxWidth: '100%',
+    },
+    sfxChipText: {
+        color: '#ffffff',
+        fontSize: 12,
+        fontWeight: '600',
+        flexShrink: 1,
+    },
+    sfxStopBtn: {
+        padding: 2,
+        borderRadius: 10,
     },
     controls: {
         flexDirection: 'row',

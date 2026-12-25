@@ -16,6 +16,7 @@ jest.mock('@/hooks/use-theme-color', () => ({
 jest.mock('@/constants/ukulele-api', () => ({
   UkuleleApi: {
     searchLibrary: jest.fn(),
+    browseLibrary: jest.fn(),
     searchRemote: jest.fn(),
   },
 }));
@@ -203,5 +204,200 @@ describe('SearchModal', () => {
     expect(
       queryByText('No local library folders indexed. Configure allowedLocalPaths in ukulele.yml.')
     ).toBeNull();
+  });
+
+  it('triggers SFX on non-directory rows in Local Library and YouTube without closing modal', async () => {
+    const onClose = jest.fn();
+    const onPlaySfx = jest.fn().mockResolvedValue(undefined);
+    (UkuleleApi.searchLibrary as jest.Mock).mockResolvedValueOnce({
+      items: [
+        { token: 'local:dir1', name: 'Combat', relativePath: 'Audio/Combat', isDirectory: true },
+        { token: 'local:sfx1', name: 'Thunder.wav', relativePath: 'SFX/Thunder.wav', isDirectory: false },
+      ],
+      total: 2,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      indexedCount: 10,
+    });
+    (UkuleleApi.searchRemote as jest.Mock).mockResolvedValueOnce([
+      {
+        title: 'Airhorn',
+        author: 'SFX',
+        uri: 'https://www.youtube.com/watch?v=horn1',
+        duration: 4000,
+      },
+    ]);
+
+    const { getByTestId, queryByTestId } = render(
+      <SearchModal
+        visible={true}
+        onClose={onClose}
+        onQueueItem={jest.fn()}
+        onPlaySfx={onPlaySfx}
+      />
+    );
+
+    await act(async () => {
+      jest.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // No SFX button on directory row
+    expect(queryByTestId('search-sfx-local:dir1')).toBeNull();
+    expect(getByTestId('search-sfx-local:sfx1')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(getByTestId('search-sfx-local:sfx1'));
+      await Promise.resolve();
+    });
+    expect(onPlaySfx).toHaveBeenCalledWith('local:sfx1');
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Switch to YouTube and trigger SFX
+    fireEvent.press(getByTestId('search-tab-youtube'));
+    fireEvent.changeText(getByTestId('search-input'), 'airhorn');
+    await act(async () => {
+      jest.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      fireEvent.press(getByTestId('search-sfx-yt-0'));
+      await Promise.resolve();
+    });
+    expect(onPlaySfx).toHaveBeenCalledWith('https://www.youtube.com/watch?v=horn1');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('browses folders with drill-down, breadcrumbs, Up button, SFX, and DIR jump from Local Library', async () => {
+    const onQueueItem = jest.fn().mockResolvedValue(true);
+    const onPlaySfx = jest.fn().mockResolvedValue(undefined);
+    (UkuleleApi.searchLibrary as jest.Mock).mockResolvedValueOnce({
+      items: [
+        { token: 'local:fantasy', name: 'Fantasy', relativePath: 'Fantasy', isDirectory: true },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      indexedCount: 25,
+    });
+    (UkuleleApi.browseLibrary as jest.Mock)
+      .mockResolvedValueOnce({
+        parentToken: 'local:fantasy',
+        parentName: 'Fantasy',
+        breadcrumbs: [
+          { token: '', name: 'Library' },
+          { token: 'local:fantasy', name: 'Fantasy' },
+        ],
+        items: [
+          { token: 'local:tavern', name: 'Tavern', relativePath: 'Fantasy/Tavern', isDirectory: true },
+          { token: 'local:lute', name: 'Lute.flac', relativePath: 'Fantasy/Lute.flac', isDirectory: false },
+        ],
+        indexedCount: 25,
+      })
+      .mockResolvedValueOnce({
+        parentToken: 'local:tavern',
+        parentName: 'Tavern',
+        breadcrumbs: [
+          { token: '', name: 'Library' },
+          { token: 'local:fantasy', name: 'Fantasy' },
+          { token: 'local:tavern', name: 'Tavern' },
+        ],
+        items: [
+          { token: 'local:fire', name: 'Hearth.ogg', relativePath: 'Fantasy/Tavern/Hearth.ogg', isDirectory: false },
+        ],
+        indexedCount: 25,
+      })
+      .mockResolvedValueOnce({
+        parentToken: 'local:fantasy',
+        parentName: 'Fantasy',
+        breadcrumbs: [
+          { token: '', name: 'Library' },
+          { token: 'local:fantasy', name: 'Fantasy' },
+        ],
+        items: [
+          { token: 'local:tavern', name: 'Tavern', relativePath: 'Fantasy/Tavern', isDirectory: true },
+        ],
+        indexedCount: 25,
+      })
+      .mockResolvedValueOnce({
+        parentToken: '',
+        parentName: 'Library',
+        breadcrumbs: [{ token: '', name: 'Library' }],
+        items: [
+          { token: 'local:fantasy', name: 'Fantasy', relativePath: 'Fantasy', isDirectory: true },
+        ],
+        indexedCount: 25,
+      });
+
+    const { getByTestId, getByText } = render(
+      <SearchModal
+        visible={true}
+        onClose={jest.fn()}
+        onQueueItem={onQueueItem}
+        onPlaySfx={onPlaySfx}
+      />
+    );
+
+    // Wait for initial Local Library search
+    await act(async () => {
+      jest.advanceTimersByTime(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Tapping DIR row title in Local Library jumps directly to Folders tab at that folder
+    await act(async () => {
+      fireEvent.press(getByTestId('search-open-folder-local:fantasy'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(UkuleleApi.browseLibrary).toHaveBeenCalledWith('local:fantasy');
+    expect(getByText('Tavern')).toBeTruthy();
+    expect(getByText('Lute.flac')).toBeTruthy();
+
+    // SFX works on non-directory browse items
+    await act(async () => {
+      fireEvent.press(getByTestId('search-sfx-local:lute'));
+      await Promise.resolve();
+    });
+    expect(onPlaySfx).toHaveBeenCalledWith('local:lute');
+
+    // Queue entire folder with + button
+    await act(async () => {
+      fireEvent.press(getByTestId('search-queue-local:tavern'));
+      await Promise.resolve();
+    });
+    expect(onQueueItem).toHaveBeenCalledWith('local:tavern', false);
+
+    // Drill down into Tavern
+    await act(async () => {
+      fireEvent.press(getByTestId('browse-folder-local:tavern'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(UkuleleApi.browseLibrary).toHaveBeenLastCalledWith('local:tavern');
+    expect(getByText('Hearth.ogg')).toBeTruthy();
+
+    // Navigate up one level
+    await act(async () => {
+      fireEvent.press(getByTestId('browse-up-button'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(UkuleleApi.browseLibrary).toHaveBeenLastCalledWith('local:fantasy');
+
+    // Click root breadcrumb
+    await act(async () => {
+      fireEvent.press(getByTestId('browse-breadcrumb-root'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(UkuleleApi.browseLibrary).toHaveBeenLastCalledWith('');
+    expect(getByTestId('browse-up-button').props.accessibilityState?.disabled).toBe(true);
   });
 });

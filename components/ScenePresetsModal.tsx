@@ -41,9 +41,14 @@ export const ScenePresetsModal = React.memo(function ScenePresetsModal({
     const [activatingId, setActivatingId] = useState<number | null>(null);
 
     const [showForm, setShowForm] = useState(false);
+    const [editingPresetId, setEditingPresetId] = useState<number | null>(null);
     const [nameInput, setNameInput] = useState('');
     const [tracksInput, setTracksInput] = useState('');
-    const [capturedMeta, setCapturedMeta] = useState<Omit<CurrentPresetCapture, 'tracks'> | null>(null);
+    const [formVolume, setFormVolume] = useState<number | null>(null);
+    const [formRepeatTrack, setFormRepeatTrack] = useState(false);
+    const [formQueueLooping, setFormQueueLooping] = useState(true);
+    const [formTrackFade, setFormTrackFade] = useState(true);
+    const [formIsDucked, setFormIsDucked] = useState(false);
     const [saving, setSaving] = useState(false);
 
     const visibleRef = useRef(visible);
@@ -84,17 +89,56 @@ export const ScenePresetsModal = React.memo(function ScenePresetsModal({
         }
     }, [visible, guildId, loadPresets]);
 
+    const resetForm = useCallback(() => {
+        setEditingPresetId(null);
+        setNameInput('');
+        setTracksInput('');
+        setFormVolume(null);
+        setFormRepeatTrack(false);
+        setFormQueueLooping(true);
+        setFormTrackFade(true);
+        setFormIsDucked(false);
+        setShowForm(false);
+    }, []);
+
     const handleCaptureCurrent = () => {
         if (!onGetCurrentCapture) return;
         const captured = onGetCurrentCapture();
         setTracksInput(captured.tracks);
-        setCapturedMeta({
-            volume: captured.volume,
-            repeatTrack: captured.repeatTrack,
-            queueLooping: captured.queueLooping,
-            trackFade: captured.trackFade,
-            isDucked: captured.isDucked,
-        });
+        setFormVolume(captured.volume);
+        setFormRepeatTrack(captured.repeatTrack);
+        setFormQueueLooping(captured.queueLooping);
+        setFormTrackFade(captured.trackFade);
+        setFormIsDucked(captured.isDucked);
+    };
+
+    const handleStartEdit = (preset: ScenePresetDto) => {
+        setEditingPresetId(preset.id);
+        setNameInput(preset.name);
+        setTracksInput(preset.tracks);
+        setFormVolume(preset.volume ?? null);
+        setFormRepeatTrack(preset.repeatTrack);
+        setFormQueueLooping(preset.queueLooping);
+        setFormTrackFade(preset.trackFade);
+        setFormIsDucked(preset.isDucked);
+        setShowForm(true);
+        setError(null);
+    };
+
+    const handleToggleForm = () => {
+        if (showForm) {
+            resetForm();
+        } else {
+            setEditingPresetId(null);
+            setNameInput('');
+            setTracksInput('');
+            setFormVolume(null);
+            setFormRepeatTrack(false);
+            setFormQueueLooping(true);
+            setFormTrackFade(true);
+            setFormIsDucked(false);
+            setShowForm(true);
+        }
     };
 
     const handleSave = async () => {
@@ -108,26 +152,34 @@ export const ScenePresetsModal = React.memo(function ScenePresetsModal({
             const req: ScenePresetRequest = {
                 name,
                 tracks,
-                ...(capturedMeta ? capturedMeta : { repeatTrack: false, queueLooping: true, trackFade: true, isDucked: false }),
+                ...(formVolume !== null ? { volume: formVolume } : editingPresetId !== null ? { volume: null } : {}),
+                repeatTrack: formRepeatTrack,
+                queueLooping: formQueueLooping,
+                trackFade: formTrackFade,
+                isDucked: formIsDucked,
             };
-            const saved = await UkuleleApi.savePreset(guildId, req);
-            setPresets(prev => {
-                const idx = prev.findIndex(p => p.id === saved.id || p.name === saved.name);
-                if (idx >= 0) {
-                    const next = [...prev];
-                    next[idx] = saved;
-                    return next;
-                }
-                return [...prev, saved];
-            });
-            setNameInput('');
-            setTracksInput('');
-            setCapturedMeta(null);
-            setShowForm(false);
+            if (editingPresetId !== null) {
+                const targetId = editingPresetId;
+                const updated = await UkuleleApi.updatePreset(guildId, targetId, req);
+                setPresets(prev => prev.map(p => (p.id === targetId || p.id === updated.id ? updated : p)));
+            } else {
+                const saved = await UkuleleApi.savePreset(guildId, req);
+                setPresets(prev => {
+                    const idx = prev.findIndex(p => p.id === saved.id || p.name === saved.name);
+                    if (idx >= 0) {
+                        const next = [...prev];
+                        next[idx] = saved;
+                        return next;
+                    }
+                    return [...prev, saved];
+                });
+            }
+            resetForm();
         } catch (e: any) {
-            const msg = e?.message || 'Failed to save preset';
+            const isEditing = editingPresetId !== null;
+            const msg = e?.message || (isEditing ? 'Failed to update preset' : 'Failed to save preset');
             setError(msg);
-            onErrorRef.current?.('Save Preset Failed', msg);
+            onErrorRef.current?.(isEditing ? 'Update Preset Failed' : 'Save Preset Failed', msg);
         } finally {
             setSaving(false);
         }
@@ -147,6 +199,9 @@ export const ScenePresetsModal = React.memo(function ScenePresetsModal({
                         try {
                             await UkuleleApi.deletePreset(guildId, preset.id);
                             setPresets(prev => prev.filter(p => p.id !== preset.id));
+                            if (editingPresetId === preset.id) {
+                                resetForm();
+                            }
                         } catch (e: any) {
                             const msg = e?.message || 'Failed to delete preset';
                             setError(msg);
@@ -192,7 +247,7 @@ export const ScenePresetsModal = React.memo(function ScenePresetsModal({
                         <View style={styles.headerActions}>
                             <TouchableOpacity
                                 style={styles.newBtn}
-                                onPress={() => setShowForm(v => !v)}
+                                onPress={handleToggleForm}
                                 testID="preset-new-button"
                             >
                                 <Ionicons name={showForm ? 'close' : 'add'} size={16} color="#ffffff" />
@@ -246,6 +301,55 @@ export const ScenePresetsModal = React.memo(function ScenePresetsModal({
                                     multiline={true}
                                     testID="preset-tracks-input"
                                 />
+                                <View style={styles.formTogglesGrid}>
+                                    <View style={styles.formToggleItem}>
+                                        <ThemedText style={styles.formToggleLabel}>Loop</ThemedText>
+                                        <Switch
+                                            value={formQueueLooping}
+                                            onValueChange={setFormQueueLooping}
+                                            testID="preset-form-loop-switch"
+                                        />
+                                    </View>
+                                    <View style={styles.formToggleItem}>
+                                        <ThemedText style={styles.formToggleLabel}>Repeat</ThemedText>
+                                        <Switch
+                                            value={formRepeatTrack}
+                                            onValueChange={setFormRepeatTrack}
+                                            testID="preset-form-repeat-switch"
+                                        />
+                                    </View>
+                                    <View style={styles.formToggleItem}>
+                                        <ThemedText style={styles.formToggleLabel}>Fade</ThemedText>
+                                        <Switch
+                                            value={formTrackFade}
+                                            onValueChange={setFormTrackFade}
+                                            testID="preset-form-fade-switch"
+                                        />
+                                    </View>
+                                    <View style={styles.formToggleItem}>
+                                        <ThemedText style={styles.formToggleLabel}>Duck</ThemedText>
+                                        <Switch
+                                            value={formIsDucked}
+                                            onValueChange={setFormIsDucked}
+                                            testID="preset-form-duck-switch"
+                                        />
+                                    </View>
+                                </View>
+                                {formVolume !== null && (
+                                    <View style={styles.volumeChipRow}>
+                                        <ThemedText style={styles.formToggleLabel}>
+                                            {`Saved Volume: ${Math.round(formVolume / 10)}%`}
+                                        </ThemedText>
+                                        <TouchableOpacity
+                                            onPress={() => setFormVolume(null)}
+                                            accessibilityLabel="Clear saved volume"
+                                            testID="preset-form-clear-volume"
+                                            style={styles.clearVolBtn}
+                                        >
+                                            <ThemedText style={styles.clearVolBtnText}>Clear</ThemedText>
+                                        </TouchableOpacity>
+                                    </View>
+                                )}
                                 <View style={styles.formActions}>
                                     {onGetCurrentCapture && (
                                         <TouchableOpacity
@@ -269,7 +373,9 @@ export const ScenePresetsModal = React.memo(function ScenePresetsModal({
                                         {saving ? (
                                             <ActivityIndicator size="small" color="#ffffff" />
                                         ) : (
-                                            <ThemedText style={styles.saveBtnText}>Save</ThemedText>
+                                            <ThemedText style={styles.saveBtnText}>
+                                                {editingPresetId !== null ? 'Update' : 'Save'}
+                                            </ThemedText>
                                         )}
                                     </TouchableOpacity>
                                 </View>
@@ -325,6 +431,14 @@ export const ScenePresetsModal = React.memo(function ScenePresetsModal({
                                                     {preset.isDucked ? ' · Duck' : ''}
                                                 </ThemedText>
                                             </View>
+                                        </TouchableOpacity>
+                                        <TouchableOpacity
+                                            onPress={() => handleStartEdit(preset)}
+                                            accessibilityLabel={`Edit ${preset.name}`}
+                                            testID={`preset-edit-${preset.id}`}
+                                            style={styles.editBtn}
+                                        >
+                                            <Ionicons name="create-outline" size={18} color={iconColor} />
                                         </TouchableOpacity>
                                         <TouchableOpacity
                                             onPress={() => handleDelete(preset)}
@@ -447,6 +561,38 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 8,
     },
+    formTogglesGrid: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'space-between',
+        gap: 8,
+    },
+    formToggleItem: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+    },
+    formToggleLabel: {
+        fontSize: 12,
+        opacity: 0.85,
+    },
+    volumeChipRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+    },
+    clearVolBtn: {
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: 'rgba(128,128,128,0.4)',
+    },
+    clearVolBtnText: {
+        fontSize: 11,
+        color: '#d9534f',
+        fontWeight: '600',
+    },
     captureBtn: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -501,6 +647,9 @@ const styles = StyleSheet.create({
     presetMeta: {
         fontSize: 11,
         opacity: 0.65,
+    },
+    editBtn: {
+        padding: 6,
     },
     deleteBtn: {
         padding: 6,

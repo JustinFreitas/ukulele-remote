@@ -1,7 +1,9 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 
 const TOKEN_STORAGE_KEY = 'ukulele_api_token';
 let inMemoryToken: string | undefined;
+let tokenMutationVersion = 0;
 
 export class UnauthorizedError extends Error {
     status = 401;
@@ -47,6 +49,7 @@ export const setApiToken = (token: string): void => {
         clearApiToken();
         return;
     }
+    tokenMutationVersion += 1;
     inMemoryToken = trimmed;
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
         try {
@@ -54,10 +57,13 @@ export const setApiToken = (token: string): void => {
         } catch {
             // Fall back to in-memory token when localStorage is restricted
         }
+    } else if (Platform.OS !== 'web') {
+        void AsyncStorage.setItem(TOKEN_STORAGE_KEY, trimmed).catch(() => {});
     }
 };
 
 export const clearApiToken = (): void => {
+    tokenMutationVersion += 1;
     inMemoryToken = undefined;
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
         try {
@@ -65,7 +71,28 @@ export const clearApiToken = (): void => {
         } catch {
             // Ignore restricted storage
         }
+    } else if (Platform.OS !== 'web') {
+        void AsyncStorage.removeItem(TOKEN_STORAGE_KEY).catch(() => {});
     }
+};
+
+export const hydrateApiToken = async (): Promise<string | undefined> => {
+    if (hasStaticApiToken() || Platform.OS === 'web') {
+        return getApiToken();
+    }
+    if (inMemoryToken !== undefined) {
+        return inMemoryToken;
+    }
+    const startVersion = tokenMutationVersion;
+    try {
+        const stored = (await AsyncStorage.getItem(TOKEN_STORAGE_KEY))?.trim();
+        if (startVersion === tokenMutationVersion && inMemoryToken === undefined && stored) {
+            inMemoryToken = stored;
+        }
+    } catch {
+        // Ignore AsyncStorage read failures and fall back to in-memory token
+    }
+    return getApiToken();
 };
 
 // Disable caching on every request so player/queue state never goes stale.
@@ -127,6 +154,7 @@ export interface PlayerStatusDto {
     repeatTrack: boolean;
     queueLooping: boolean;
     currentTrack: TrackDto | null;
+    activeSfx?: TrackDto | null;
     remainingDuration: number;
     minVolume: number;
     maxVolume: number;
@@ -156,6 +184,19 @@ export interface LibrarySearchResponseDto {
     offset: number;
     limit: number;
     hasMore: boolean;
+    indexedCount: number;
+}
+
+export interface LibraryBreadcrumbDto {
+    token: string;
+    name: string;
+}
+
+export interface LibraryBrowseResponseDto {
+    parentToken: string;
+    parentName: string;
+    breadcrumbs: LibraryBreadcrumbDto[];
+    items: LibraryItemDto[];
     indexedCount: number;
 }
 
@@ -521,6 +562,33 @@ export const UkuleleApi = {
         return res.json();
     },
 
+    playSfx: async (
+        guildId: string,
+        url: string,
+        opts?: { volume?: number; channelId?: string; allowEmptyChannel?: boolean }
+    ) => {
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/sfx`, {
+            method: 'POST',
+            headers: getHeaders(),
+            body: JSON.stringify({
+                url,
+                ...(opts?.volume !== undefined ? { volume: opts.volume } : {}),
+                ...(opts?.channelId !== undefined ? { channelId: opts.channelId } : {}),
+                allowEmptyChannel: opts?.allowEmptyChannel ?? true,
+            }),
+            timeout: 10000,
+        });
+        await ensureOk(res, 'Failed to play SFX');
+    },
+
+    stopSfx: async (guildId: string) => {
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/sfx/stop`, {
+            method: 'POST',
+            headers: getHeaders(),
+        });
+        await ensureOk(res, 'Failed to stop SFX');
+    },
+
     searchLibrary: async (q: string, offset: number = 0, limit: number = 50): Promise<LibrarySearchResponseDto> => {
         const params = new URLSearchParams({
             q,
@@ -532,6 +600,16 @@ export const UkuleleApi = {
             timeout: 5000,
         });
         await ensureOk(res, 'Failed to search library');
+        return res.json();
+    },
+
+    browseLibrary: async (parent: string = ''): Promise<LibraryBrowseResponseDto> => {
+        const params = new URLSearchParams({ parent });
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/library/browse?${params.toString()}`, {
+            headers: getHeaders(),
+            timeout: 5000,
+        });
+        await ensureOk(res, 'Failed to browse library');
         return res.json();
     },
 
@@ -563,6 +641,16 @@ export const UkuleleApi = {
             body: JSON.stringify(req),
         });
         await ensureOk(res, 'Failed to save preset');
+        return res.json();
+    },
+
+    updatePreset: async (guildId: string, presetId: number, req: ScenePresetRequest): Promise<ScenePresetDto> => {
+        const res = await fetchWithTimeout(`${getApiBaseUrl()}/player/${guildId}/presets/${presetId}`, {
+            method: 'PUT',
+            headers: getHeaders(),
+            body: JSON.stringify(req),
+        });
+        await ensureOk(res, 'Failed to update preset');
         return res.json();
     },
 

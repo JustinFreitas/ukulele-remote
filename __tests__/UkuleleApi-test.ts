@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import {
   API_BASE_URL,
@@ -5,6 +6,7 @@ import {
   getApiBaseUrl,
   getApiToken,
   getHeaders,
+  hydrateApiToken,
   setApiToken,
   UkuleleApi,
   UnauthorizedError,
@@ -572,6 +574,158 @@ describe('UkuleleApi Methods', () => {
       if (origToken !== undefined) process.env.EXPO_PUBLIC_UKULELE_API_TOKEN = origToken;
       Platform.OS = origOS;
       (global as any).window = origWindow;
+    }
+  });
+
+  it('sends playSfx, stopSfx, browseLibrary, and updatePreset requests accurately', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true });
+    await UkuleleApi.playSfx('123', 'local:horn');
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/sfx`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ url: 'local:horn', allowEmptyChannel: true }),
+      })
+    );
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true });
+    await UkuleleApi.playSfx('123', 'local:bell', { volume: 90, channelId: 'vc-1', allowEmptyChannel: false });
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/sfx`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ url: 'local:bell', volume: 90, channelId: 'vc-1', allowEmptyChannel: false }),
+      })
+    );
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({ ok: true });
+    await UkuleleApi.stopSfx('123');
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/sfx/stop`,
+      expect.objectContaining({ method: 'POST' })
+    );
+
+    const browseResp = {
+      parentToken: 'local:dir1',
+      parentName: 'Tavern',
+      breadcrumbs: [
+        { token: '', name: 'Library' },
+        { token: 'local:dir1', name: 'Tavern' },
+      ],
+      items: [],
+      indexedCount: 42,
+    };
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => browseResp,
+    });
+    expect(await UkuleleApi.browseLibrary('local:dir1')).toEqual(browseResp);
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/library/browse?parent=local%3Adir1`,
+      expect.objectContaining({ headers: expect.any(Object) })
+    );
+
+    const updatedPreset = {
+      id: 7,
+      guildId: '123',
+      name: 'Tavern Night',
+      tracks: 'local:a|local:c',
+      volume: null,
+      repeatTrack: true,
+      queueLooping: false,
+      trackFade: true,
+      isDucked: true,
+      updatedAt: 1700000005000,
+    };
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => updatedPreset,
+    });
+    expect(
+      await UkuleleApi.updatePreset('123', 7, {
+        name: 'Tavern Night',
+        tracks: 'local:a|local:c',
+        volume: null,
+        repeatTrack: true,
+        queueLooping: false,
+        trackFade: true,
+        isDucked: true,
+      })
+    ).toEqual(updatedPreset);
+    expect(global.fetch).toHaveBeenLastCalledWith(
+      `${API_BASE_URL}/player/123/presets/7`,
+      expect.objectContaining({
+        method: 'PUT',
+        body: JSON.stringify({
+          name: 'Tavern Night',
+          tracks: 'local:a|local:c',
+          volume: null,
+          repeatTrack: true,
+          queueLooping: false,
+          trackFade: true,
+          isDucked: true,
+        }),
+      })
+    );
+  });
+
+  it('persists and hydrates API token via AsyncStorage on native without clobbering concurrent updates', async () => {
+    const origToken = process.env.EXPO_PUBLIC_UKULELE_API_TOKEN;
+    const origOS = Platform.OS;
+
+    try {
+      delete process.env.EXPO_PUBLIC_UKULELE_API_TOKEN;
+      Platform.OS = 'ios';
+      clearApiToken();
+      await Promise.resolve();
+      jest.clearAllMocks();
+
+      setApiToken('  native-token-1  ');
+      expect(getApiToken()).toBe('native-token-1');
+      expect(AsyncStorage.setItem).toHaveBeenCalledWith('ukulele_api_token', 'native-token-1');
+
+      clearApiToken();
+      expect(getApiToken()).toBeUndefined();
+      expect(AsyncStorage.removeItem).toHaveBeenCalledWith('ukulele_api_token');
+
+      // Hydrate from AsyncStorage when in-memory token is empty
+      (AsyncStorage.getItem as jest.Mock).mockResolvedValueOnce('  hydrated-token  ');
+      expect(await hydrateApiToken()).toBe('hydrated-token');
+      expect(getApiToken()).toBe('hydrated-token');
+
+      // Do not clobber a concurrent setApiToken while AsyncStorage.getItem is pending
+      clearApiToken();
+      let resolveRead!: (value: string | null) => void;
+      (AsyncStorage.getItem as jest.Mock).mockImplementationOnce(
+        () => new Promise<string | null>((resolve) => { resolveRead = resolve; })
+      );
+      const pendingHydration = hydrateApiToken();
+      setApiToken('user-override-token');
+      resolveRead('stale-stored-token');
+      expect(await pendingHydration).toBe('user-override-token');
+      expect(getApiToken()).toBe('user-override-token');
+
+      // Do not resurrect token if clearApiToken happens while AsyncStorage.getItem is pending
+      clearApiToken();
+      let resolveRead2!: (value: string | null) => void;
+      (AsyncStorage.getItem as jest.Mock).mockImplementationOnce(
+        () => new Promise<string | null>((resolve) => { resolveRead2 = resolve; })
+      );
+      const pendingHydration2 = hydrateApiToken();
+      clearApiToken();
+      resolveRead2('stale-stored-token-2');
+      expect(await pendingHydration2).toBeUndefined();
+      expect(getApiToken()).toBeUndefined();
+
+      // Web returns current token without calling AsyncStorage
+      jest.clearAllMocks();
+      Platform.OS = 'web';
+      await hydrateApiToken();
+      expect(AsyncStorage.getItem).not.toHaveBeenCalled();
+    } finally {
+      if (origToken !== undefined) process.env.EXPO_PUBLIC_UKULELE_API_TOKEN = origToken;
+      Platform.OS = origOS;
+      clearApiToken();
     }
   });
 });
